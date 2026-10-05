@@ -1,117 +1,123 @@
 import { Agent, request } from 'undici'
-import { config } from './config.js'
 
-// Proxmox API client. Uses a pveum API token with a relaxed TLS agent
-// (the PVE node uses a self-signed certificate on the LAN).
-const agent = new Agent({ connect: { rejectUnauthorized: false } })
-
-async function api<T = any>(method: string, path: string, body?: Record<string, unknown>): Promise<T> {
-  const url = `${config.pve.url}/api2/json${path}`
-  const form = body ? new URLSearchParams(body as Record<string, string>).toString() : undefined
-  const res = await request(url, {
-    method: method as any,
-    dispatcher: agent,
-    headers: {
-      Authorization: `PVEAPIToken=${config.pve.tokenId}=${config.pve.tokenSecret}`,
-      ...(form ? { 'content-type': 'application/x-www-form-urlencoded' } : {}),
-    },
-    body: form,
-  })
-  const text = await res.body.text()
-  if (res.statusCode >= 400) {
-    throw new Error(`PVE ${method} ${path} -> ${res.statusCode}: ${text}`)
-  }
-  const json = text ? JSON.parse(text) : {}
-  return json.data as T
+export interface PveConfig {
+  host: string // e.g. https://192.168.0.50:8006
+  tokenId: string // e.g. opencode@pve!provisioning
+  tokenSecret: string
+  pveNode: string // Proxmox node name, e.g. macmini
+  storage: string // e.g. local-lvm
 }
 
-export const pve = {
-  node: () => config.pve.node,
+export interface PveClient {
+  pveNode: string
+  status(vmid: number): Promise<{ status: string }>
+  clone(srcId: number, newId: number, hostname: string): Promise<string>
+  waitTask(upid: string, tries?: number): Promise<void>
+  setConfig(vmid: number, cfg: Record<string, string>): Promise<void>
+  start(vmid: number): Promise<void>
+  stop(vmid: number): Promise<void>
+  destroy(vmid: number): Promise<void>
+  template(vmid: number): Promise<void>
+  waitRunning(vmid: number, tries?: number): Promise<void>
+  nodeStatus(): Promise<{ status: string }>
+}
 
-  async nextId(): Promise<number> {
-    return api<number>('GET', '/cluster/nextid')
-  },
+/**
+ * Build a Proxmox API client for one node. The control plane can hold one
+ * client per registered node, which is what makes multi-node scale-out work.
+ */
+export function createPve(cfg: PveConfig): PveClient {
+  const agent = new Agent({ connect: { rejectUnauthorized: false } })
 
-  async status(vmid: number): Promise<{ status: string }> {
-    return api('GET', `/nodes/${config.pve.node}/lxc/${vmid}/status/current`)
-  },
-
-  async clone(srcId: number, newId: number, hostname: string): Promise<string> {
-    return api<string>('POST', `/nodes/${config.pve.node}/lxc/${srcId}/clone`, {
-      newid: String(newId),
-      hostname,
-      full: '1',
-      storage: config.pve.storage,
+  async function api<T = any>(method: string, path: string, body?: Record<string, unknown>): Promise<T> {
+    const url = `${cfg.host}/api2/json${path}`
+    const form = body ? new URLSearchParams(body as Record<string, string>).toString() : undefined
+    const res = await request(url, {
+      method: method as any,
+      dispatcher: agent,
+      headers: {
+        Authorization: `PVEAPIToken=${cfg.tokenId}=${cfg.tokenSecret}`,
+        ...(form ? { 'content-type': 'application/x-www-form-urlencoded' } : {}),
+      },
+      body: form,
     })
-  },
+    const text = await res.body.text()
+    if (res.statusCode >= 400) throw new Error(`PVE ${method} ${path} -> ${res.statusCode}: ${text}`)
+    const json = text ? JSON.parse(text) : {}
+    return json.data as T
+  }
 
-  /** Wait for an async Proxmox task (UPID) to finish. */
-  async waitTask(upid: string, tries = 180): Promise<void> {
-    if (!upid) return
-    const enc = encodeURIComponent(upid)
-    for (let i = 0; i < tries; i++) {
-      const s = await api<{ status: string; exitstatus?: string }>(
-        'GET',
-        `/nodes/${config.pve.node}/tasks/${enc}/status`,
-      )
-      if (s.status === 'stopped') {
-        if (s.exitstatus && s.exitstatus !== 'OK') throw new Error(`PVE task failed: ${s.exitstatus}`)
-        return
-      }
-      await new Promise((r) => setTimeout(r, 1000))
-    }
-    throw new Error(`PVE task did not finish: ${upid}`)
-  },
+  const client: PveClient = {
+    pveNode: cfg.pveNode,
 
-  async setConfig(vmid: number, cfg: Record<string, string>): Promise<void> {
-    for (let i = 0; i < 30; i++) {
-      try {
-        await api('PUT', `/nodes/${config.pve.node}/lxc/${vmid}/config`, cfg)
-        return
-      } catch (err) {
-        const msg = String(err)
-        if (msg.includes('locked')) {
-          await new Promise((r) => setTimeout(r, 1000))
-          continue
+    nodeStatus: () => api('GET', `/nodes/${cfg.pveNode}/status`),
+
+    status: (vmid) => api('GET', `/nodes/${cfg.pveNode}/lxc/${vmid}/status/current`),
+
+    clone: (srcId, newId, hostname) =>
+      api('POST', `/nodes/${cfg.pveNode}/lxc/${srcId}/clone`, {
+        newid: String(newId),
+        hostname,
+        full: '1',
+        storage: cfg.storage,
+      }),
+
+    async waitTask(upid, tries = 300) {
+      if (!upid) return
+      const enc = encodeURIComponent(upid)
+      for (let i = 0; i < tries; i++) {
+        const s = await api<{ status: string; exitstatus?: string }>('GET', `/nodes/${cfg.pveNode}/tasks/${enc}/status`)
+        if (s.status === 'stopped') {
+          if (s.exitstatus && s.exitstatus !== 'OK') throw new Error(`PVE task failed: ${s.exitstatus}`)
+          return
         }
-        throw err
+        await new Promise((r) => setTimeout(r, 1000))
       }
-    }
-    throw new Error(`CT ${vmid} still locked after waiting`)
-  },
+      throw new Error(`PVE task did not finish: ${upid}`)
+    },
 
-  async start(vmid: number): Promise<void> {
-    await api('POST', `/nodes/${config.pve.node}/lxc/${vmid}/status/start`)
-  },
+    async setConfig(vmid, conf) {
+      for (let i = 0; i < 30; i++) {
+        try {
+          await api('PUT', `/nodes/${cfg.pveNode}/lxc/${vmid}/config`, conf)
+          return
+        } catch (err) {
+          if (String(err).includes('locked')) {
+            await new Promise((r) => setTimeout(r, 1000))
+            continue
+          }
+          throw err
+        }
+      }
+      throw new Error(`CT ${vmid} still locked after waiting`)
+    },
 
-  async stop(vmid: number): Promise<void> {
-    await api('POST', `/nodes/${config.pve.node}/lxc/${vmid}/status/stop`)
-  },
+    start: (vmid) => api('POST', `/nodes/${cfg.pveNode}/lxc/${vmid}/status/start`),
+    stop: (vmid) => api('POST', `/nodes/${cfg.pveNode}/lxc/${vmid}/status/stop`),
+    template: (vmid) => api('POST', `/nodes/${cfg.pveNode}/lxc/${vmid}/template`),
 
-  async destroy(vmid: number): Promise<void> {
-    try {
-      await api('POST', `/nodes/${config.pve.node}/lxc/${vmid}/status/stop`)
-    } catch {
-      /* already stopped */
-    }
-    await api('DELETE', `/nodes/${config.pve.node}/lxc/${vmid}?purge=1`)
-  },
-
-  async template(vmid: number): Promise<void> {
-    await api('POST', `/nodes/${config.pve.node}/lxc/${vmid}/template`)
-  },
-
-  /** Wait until the API reports the container as running. */
-  async waitRunning(vmid: number, tries = 60): Promise<void> {
-    for (let i = 0; i < tries; i++) {
+    async destroy(vmid) {
       try {
-        const s = await this.status(vmid)
-        if (s.status === 'running') return
+        await api('POST', `/nodes/${cfg.pveNode}/lxc/${vmid}/status/stop`)
       } catch {
-        /* not ready */
+        /* already stopped */
       }
-      await new Promise((r) => setTimeout(r, 1000))
-    }
-    throw new Error(`timed out waiting for CT ${vmid} to run`)
-  },
+      await api('DELETE', `/nodes/${cfg.pveNode}/lxc/${vmid}?purge=1`)
+    },
+
+    async waitRunning(vmid, tries = 60) {
+      for (let i = 0; i < tries; i++) {
+        try {
+          const s = await client.status(vmid)
+          if (s.status === 'running') return
+        } catch {
+          /* not ready */
+        }
+        await new Promise((r) => setTimeout(r, 1000))
+      }
+      throw new Error(`timed out waiting for CT ${vmid} to run`)
+    },
+  }
+
+  return client
 }

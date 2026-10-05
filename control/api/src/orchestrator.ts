@@ -1,6 +1,7 @@
 import { prisma } from './db.js'
 import { publishEvent } from './bus.js'
 import { config } from './config.js'
+import { pushProject } from './git.js'
 
 /* ------------------------------------------------------------------ */
 /* Event log                                                           */
@@ -194,11 +195,34 @@ async function materializePlan(
 
 async function finishObjective(reportTask: { id: string; objectiveId: string | null }, output: string) {
   if (!reportTask.objectiveId) return
-  await prisma.objective.update({
+  const obj = await prisma.objective.update({
     where: { id: reportTask.objectiveId },
     data: { status: 'done', report: output },
+    include: { project: true },
   })
   await logEvent('objective.done', 'Objective completed', { taskId: reportTask.id })
+  if (obj.projectId && obj.project?.autoPush && config.github.autoPush) {
+    void pushProjectById(obj.projectId)
+  }
+}
+
+/** Push a project's history to its remote (GitHub). Safe to call repeatedly. */
+export async function pushProjectById(projectId: string): Promise<{ url: string; commit: string } | null> {
+  const project = await prisma.project.findUnique({ where: { id: projectId } })
+  if (!project) return null
+  if (!config.github.token || !config.github.owner) {
+    await logEvent('project.push.skipped', `Push skipped for "${project.name}": no Git remote configured`, { data: { projectId } })
+    return null
+  }
+  try {
+    const r = await pushProject(project.name, config.github.token, config.github.owner)
+    await prisma.project.update({ where: { id: project.id }, data: { remoteUrl: r.url, lastPushedAt: new Date() } })
+    await logEvent('project.pushed', `Pushed "${project.name}" → ${r.url} (${r.commit})`, { data: { projectId } })
+    return r
+  } catch (err) {
+    await logEvent('project.push.failed', `Push failed for "${project.name}": ${String(err)}`, { data: { projectId } })
+    return null
+  }
 }
 
 /* ------------------------------------------------------------------ */

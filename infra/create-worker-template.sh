@@ -33,7 +33,7 @@ done
 run "ip -br a | grep eth0"
 
 echo "installing base packages + node..."
-run "export DEBIAN_FRONTEND=noninteractive; apt-get update -qq && apt-get install -y -qq nodejs npm git curl ca-certificates unzip jq >/dev/null 2>&1; node -v; npm -v"
+run "export DEBIAN_FRONTEND=noninteractive; apt-get update -qq && apt-get install -y -qq nodejs npm git curl ca-certificates unzip jq nfs-common >/dev/null 2>&1; node -v; npm -v"
 
 echo "installing OpenCode..."
 run "curl -fsSL https://opencode.ai/install | bash; ln -sf /root/.opencode/bin/opencode /usr/local/bin/opencode; /usr/local/bin/opencode --version"

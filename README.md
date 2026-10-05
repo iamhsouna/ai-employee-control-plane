@@ -24,7 +24,8 @@ retries failures, and writes a final report.
 | Retries, timeouts, **model fallback** | ✅ |
 | Shared project workspace across all employees | ✅ |
 | **Projects**: git-backed repos with per-task commits, file browser, diff log | ✅ |
-| Scale-out to multiple Proxmox nodes | ⏳ designed, not wired |
+| **Auto-push** finished projects to a private GitHub remote | ✅ |
+| **Multi-node**: node registry, per-node Proxmox clients, capacity placement | ✅ |
 
 ---
 
@@ -86,6 +87,31 @@ worker that ran it (`work: <task title>`), so the fleet's output accumulates in 
 history. The dashboard **Projects** tab lets you browse the file tree, read any file, and inspect
 per-commit diffs. Endpoints: `GET /api/projects/:id/{tree,file,log,diff}`.
 
+### Remote sync
+
+When an objective finishes, if its project has `autoPush` enabled the control plane creates
+a **private GitHub repo** for it (if missing) and pushes the full history, recording `remoteUrl`
+and `lastPushedAt`. Push manually with `POST /api/projects/:id/push`. Configure via
+`GITHUB_TOKEN`, `GITHUB_OWNER`, and `AUTO_PUSH` in `control/.env`.
+
+### Multi-node scale-out
+
+`Node` records every Proxmox node with its own API endpoint, token, bridge, gateway, worker IP
+range, CTID range, storage, golden template, and `maxEmployees`. The control plane builds a
+per-node Proxmox client, and `pickNode()` places each new employee on the online node with the
+most free capacity. The scheduler is node-agnostic — it assigns by role/idle status, so adding a
+node immediately adds capacity. Endpoints: `GET/POST /api/nodes`, `PATCH/DELETE /api/nodes/:id`,
+`POST /api/nodes/:id/test`.
+
+Two Proxmox-specific restrictions shaped the worker design:
+
+- Bind mount points and non-`nesting` feature flags are hard-coded to **root@pam**, so the API
+  token cannot set them. The control plane therefore applies the shared `/workspace` bind mount
+  over **SSH with a key authorized on each node** (`NODE_SSH_KEY`, `NODE_SSH_USER`).
+- Unprivileged containers cannot mount NFS themselves, so shared storage must be mounted on the
+  node and bind-mounted in (or delivered some other way). For geographically separate nodes,
+  mount the same export at `/srv/aie-workspaces` on each node.
+
 ---
 
 ## Repository layout
@@ -139,8 +165,6 @@ Avoid `opencode/mimo-*` models — they return server errors.
 
 ## Roadmap
 
-- Multi-node registry + scheduler placement across Proxmox nodes
-- Push project repos to a remote (GitHub/Gitea) automatically on objective completion
 - Cost/quota metering per employee + alerts; budget dashboard
 - OIDC/RBAC, audit log, per-task approval gates
 - GPU passthrough for future nodes; PBS backups of the control plane

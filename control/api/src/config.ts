@@ -6,6 +6,11 @@ export const config = {
   jwtSecret: process.env.JWT_SECRET ?? 'dev-secret-change-me',
   controlUrl: process.env.CONTROL_URL ?? 'http://10.10.0.10:4000',
   workspaceDir: process.env.WORKSPACE_DIR ?? '/srv/workspaces',
+  github: {
+    token: process.env.GITHUB_TOKEN ?? '',
+    owner: process.env.GITHUB_OWNER ?? '',
+    autoPush: process.env.AUTO_PUSH !== '0',
+  },
   worker: {
     cpu: Number(process.env.WORKER_CPU ?? 2),
     memory: Number(process.env.WORKER_MEMORY ?? 2048),
@@ -26,6 +31,10 @@ export const config = {
     ctidMax: Number(process.env.WORKER_CT_MAX ?? 499),
     sharedWorkspaceHost: process.env.SHARED_WORKSPACE_HOST ?? '/srv/aie-workspaces',
     sharedWorkspaceGuest: process.env.SHARED_WORKSPACE_GUEST ?? '/workspace',
+    // Bind mounts can only be applied as root@pam, so the control plane applies
+    // them over SSH using a key authorized on each Proxmox node.
+    sshKeyPath: process.env.NODE_SSH_KEY ?? '/keys/id_ed25519',
+    sshUser: process.env.NODE_SSH_USER ?? 'root',
   },
   scheduler: {
     intervalMs: Number(process.env.SCHEDULER_INTERVAL_MS ?? 3000),

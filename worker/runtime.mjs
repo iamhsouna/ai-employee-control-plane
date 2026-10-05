@@ -255,6 +255,20 @@ async function pollLoop() {
   }
 }
 
+async function ensureWorkspaceMount() {
+  try {
+    fs.mkdirSync(WORKSPACE_ROOT, { recursive: true })
+    const r = await runCmd('mountpoint', ['-q', WORKSPACE_ROOT], '/')
+    log(
+      r.code === 0
+        ? 'shared workspace mount detected'
+        : 'warning: /workspace is not a shared mount (artifacts will be container-local)',
+    )
+  } catch (err) {
+    log('workspace check error', String(err))
+  }
+}
+
 async function main() {
   identity = loadIdentity()
   // Re-enroll on every boot so the control plane can re-issue a token if needed.
@@ -278,6 +292,7 @@ async function main() {
 
   setInterval(heartbeat, HEARTBEAT_MS)
   void heartbeat()
+  await ensureWorkspaceMount()
   void pollLoop()
   log('runtime started')
 }

@@ -126,7 +126,7 @@ export async function gitShow(name: string, hash: string): Promise<string> {
   }
 }
 
-/** Commit all outstanding changes (used by the worker runtime after a task). */
+/** Commit all outstanding changes in a project (returns the short hash, or null). */
 export async function commitAll(name: string, message: string): Promise<string | null> {
   const dir = projectDir(name)
   try {
@@ -138,4 +138,70 @@ export async function commitAll(name: string, message: string): Promise<string |
   } catch {
     return null
   }
+}
+
+/* --------------------------- remote sync (GitHub) -------------------------- */
+
+async function githubApi(
+  path: string,
+  method: string,
+  token: string,
+  body?: Record<string, unknown>,
+): Promise<{ status: number; json: any }> {
+  const res = await fetch(`https://api.github.com${path}`, {
+    method,
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'aie-control-plane',
+      ...(body ? { 'content-type': 'application/json' } : {}),
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  })
+  const json = await res.json().catch(() => null)
+  return { status: res.status, json }
+}
+
+/** Create the GitHub repo for a project if it does not exist. Returns its html_url. */
+export async function ensureGithubRepo(name: string, token: string, owner: string): Promise<string> {
+  const slug = projectSlug(name)
+  const check = await githubApi(`/repos/${owner}/${slug}`, 'GET', token)
+  if (check.status === 200) return check.json.html_url as string
+  if (check.status !== 404) throw new Error(`GitHub lookup failed (${check.status})`)
+  const created = await githubApi('/user/repos', 'POST', token, {
+    name: slug,
+    private: true,
+    auto_init: false,
+    description: `AI Employee Control Plane project: ${name}`,
+  })
+  if (created.status >= 400) throw new Error(`GitHub create failed (${created.status}): ${JSON.stringify(created.json)}`)
+  return created.json.html_url as string
+}
+
+export interface PushResult {
+  url: string
+  commit: string
+}
+
+/** Push a project's git history to GitHub (creates the private repo if needed). */
+export async function pushProject(name: string, token: string, owner: string): Promise<PushResult> {
+  if (!token || !owner) throw new Error('GITHUB_TOKEN / GITHUB_OWNER not configured')
+  await ensureProject(name)
+  const dir = projectDir(name)
+  const url = await ensureGithubRepo(name, token, owner)
+  const slug = projectSlug(name)
+  const authed = `https://x-access-token:${token}@github.com/${owner}/${slug}.git`
+  await git(['remote', 'remove', 'origin'], dir).catch(() => {})
+  await git(['remote', 'add', 'origin', authed], dir)
+  await git(['branch', '-M', 'main'], dir).catch(() => {})
+  try {
+    await git(['push', '-u', 'origin', 'main'], dir)
+  } catch {
+    // Existing divergent history on the remote — mirror the local history.
+    await git(['push', '-u', 'origin', 'main', '--force'], dir)
+  }
+  // Never persist the token in the repo config.
+  await git(['remote', 'set-url', 'origin', `https://github.com/${owner}/${slug}.git`], dir)
+  const commit = (await git(['rev-parse', '--short', 'HEAD'], dir)).trim()
+  return { url, commit }
 }

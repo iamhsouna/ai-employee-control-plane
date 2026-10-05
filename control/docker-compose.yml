@@ -45,8 +45,12 @@ services:
       WORKER_DNS: ${WORKER_DNS:-1.1.1.1}
       TASK_TIMEOUT_MS: ${TASK_TIMEOUT_MS:-2700000}
       WORKSPACE_DIR: /srv/workspaces
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      GITHUB_OWNER: ${GITHUB_OWNER:-}
+      AUTO_PUSH: ${AUTO_PUSH:-1}
     volumes:
       - /srv/workspaces:/srv/workspaces
+      - /opt/aie/keys:/keys:ro
     ports:
       - "4000:4000"
     depends_on:

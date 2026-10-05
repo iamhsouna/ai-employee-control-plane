@@ -57,7 +57,26 @@ interface Project {
   id: string
   name: string
   description?: string | null
+  remoteUrl?: string | null
+  autoPush?: boolean
+  lastPushedAt?: string | null
   createdAt: string
+}
+interface NodeInfo {
+  id: string
+  name: string
+  pveNode?: string | null
+  pveHost: string
+  bridge: string
+  gateway: string
+  ipPrefix: string
+  goldenCtid: number
+  ctidBase: number
+  ctidMax: number
+  maxEmployees: number
+  status: string
+  labels?: string[]
+  _count?: { employees: number }
 }
 interface TreeNode {
   name: string
@@ -319,15 +338,73 @@ function ProjectForm({ onCreate }: { onCreate: (name: string, description: strin
   )
 }
 
+/* -------------------------------- node form ------------------------------- */
+function NodeForm({ onCreate }: { onCreate: (p: any) => void }) {
+  const [open, setOpen] = useState(false)
+  const [f, setF] = useState({ name: '', pveNode: '', pveHost: 'https://192.168.0.50:8006', pveTokenId: '', pveTokenSecret: '', ipPrefix: '10.10.0', ctidBase: '320', ctidMax: '399', maxEmployees: '50' })
+  const set = (k: string) => (e: React.ChangeEvent<HTMLInputElement>) => setF({ ...f, [k]: e.target.value })
+  if (!open)
+    return (
+      <button onClick={() => setOpen(true)} className="rounded-lg border border-violet/50 bg-violet/10 px-4 py-2 text-sm text-violet-200 hover:bg-violet/20">
+        + Register Proxmox node
+      </button>
+    )
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault()
+        onCreate({
+          name: f.name,
+          pveNode: f.pveNode || f.name,
+          pveHost: f.pveHost,
+          pveTokenId: f.pveTokenId || undefined,
+          pveTokenSecret: f.pveTokenSecret || undefined,
+          ipPrefix: f.ipPrefix,
+          ctidBase: Number(f.ctidBase),
+          ctidMax: Number(f.ctidMax),
+          maxEmployees: Number(f.maxEmployees),
+        })
+        setF({ ...f, name: '', pveNode: '' })
+        setOpen(false)
+      }}
+      className="card grid gap-3 p-4 sm:grid-cols-3"
+    >
+      {(
+        [
+          ['name', 'registry name', 'macmini-b'],
+          ['pveNode', 'pve node name', 'macmini'],
+          ['pveHost', 'api url', 'https://host:8006'],
+          ['pveTokenId', 'token id (optional)', 'opencode@pve!provisioning'],
+          ['pveTokenSecret', 'token secret (optional)', ''],
+          ['ipPrefix', 'worker ip prefix', '10.10.0'],
+          ['ctidBase', 'ctid base', '320'],
+          ['ctidMax', 'ctid max', '399'],
+          ['maxEmployees', 'max employees', '50'],
+        ] as const
+      ).map(([k, label, ph]) => (
+        <label key={k} className="flex flex-col gap-1">
+          <span className="text-[10px] font-mono uppercase text-slate-500">{label}</span>
+          <input value={(f as any)[k]} onChange={set(k)} placeholder={ph} className="rounded border border-edge bg-ink px-2 py-1.5 text-sm outline-none focus:border-neon" />
+        </label>
+      ))}
+      <div className="flex gap-2 sm:col-span-3">
+        <button className="rounded-lg border border-neon/50 bg-neon/10 px-4 py-2 text-sm text-neon hover:bg-neon/20">Register node</button>
+        <button type="button" onClick={() => setOpen(false)} className="rounded-lg border border-edge px-4 py-2 text-sm text-slate-400">Cancel</button>
+      </div>
+    </form>
+  )
+}
+
 /* ---------------------------------- app ----------------------------------- */
 export default function App() {
   const [authed, setAuthed] = useState(!!getToken())
-  const [tab, setTab] = useState<'command' | 'fleet' | 'projects' | 'activity'>('command')
+  const [tab, setTab] = useState<'command' | 'fleet' | 'projects' | 'nodes' | 'activity'>('command')
   const [employees, setEmployees] = useState<Employee[]>([])
   const [objectives, setObjectives] = useState<Objective[]>([])
   const [tasks, setTasks] = useState<Task[]>([])
   const [events, setEvents] = useState<Ev[]>([])
   const [projects, setProjects] = useState<Project[]>([])
+  const [nodes, setNodes] = useState<NodeInfo[]>([])
   const [proj, setProj] = useState<Project | null>(null)
   const [tree, setTree] = useState<TreeNode[]>([])
   const [commits, setCommits] = useState<Commit[]>([])
@@ -349,6 +426,7 @@ export default function App() {
       setTasks(o.tasks || [])
       setEvents(o.events || [])
       setProjects(o.projects || [])
+      setNodes(o.nodes || [])
     } catch {
       /* ignore */
     }
@@ -442,6 +520,28 @@ export default function App() {
     await api('/projects', { method: 'POST', body: JSON.stringify({ name, description }) })
     await refresh()
   }
+  const pushProject = async (id: string) => {
+    await api(`/projects/${id}/push`, { method: 'POST' })
+    const p = await api(`/projects/${id}`)
+    setProj(p)
+    await refresh()
+  }
+  const createNode = async (payload: any) => {
+    await api('/nodes', { method: 'POST', body: JSON.stringify(payload) })
+    await refresh()
+  }
+  const testNode = async (id: string) => {
+    try {
+      const r = await api(`/nodes/${id}/test`, { method: 'POST' })
+      alert(`Node OK: ${JSON.stringify(r.pve)}`)
+    } catch (e: any) {
+      alert(`Node test failed: ${e?.message || e}`)
+    }
+  }
+  const toggleNode = async (id: string, status: string) => {
+    await api(`/nodes/${id}`, { method: 'PATCH', body: JSON.stringify({ status }) })
+    await refresh()
+  }
 
   if (!authed) return <Login onDone={() => setAuthed(true)} />
 
@@ -482,7 +582,7 @@ export default function App() {
 
       {/* tabs */}
       <div className="mb-4 flex gap-2">
-        {(['command', 'fleet', 'projects', 'activity'] as const).map((t) => (
+        {(['command', 'fleet', 'projects', 'nodes', 'activity'] as const).map((t) => (
           <button
             key={t}
             onClick={() => setTab(t)}
@@ -583,6 +683,52 @@ export default function App() {
             {projects.length === 0 && (
               <div className="card p-6 text-sm text-slate-500">No projects yet. Create one so every employee shares one git-backed repository.</div>
             )}
+          </div>
+        </div>
+      )}
+
+      {tab === 'nodes' && (
+        <div className="space-y-5">
+          <div className="flex items-center justify-between">
+            <div className="text-[11px] font-mono uppercase tracking-widest text-slate-500">proxmox infrastructure · {nodes.reduce((n, x) => n + (x._count?.employees ?? 0), 0)} employees across {nodes.length} node(s)</div>
+            <NodeForm onCreate={createNode} />
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {nodes.map((n) => {
+              const used = n._count?.employees ?? 0
+              const pct = n.maxEmployees ? (used / n.maxEmployees) * 100 : 0
+              return (
+                <div key={n.id} className="card scanlines relative p-4">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <div className="font-semibold text-slate-100">{n.name}</div>
+                      <div className="text-[10px] font-mono text-slate-500">{n.pveHost}</div>
+                    </div>
+                    <Badge text={n.status} cls={n.status === 'online' ? STATE_COLORS.online : STATE_COLORS.offline} />
+                  </div>
+                  <div className="mt-3 grid grid-cols-2 gap-x-3 gap-y-1 text-[11px] font-mono text-slate-400">
+                    <span>bridge</span>
+                    <span className="text-slate-300">{n.bridge}</span>
+                    <span>worker net</span>
+                    <span className="text-slate-300">{n.ipPrefix}.x</span>
+                    <span>ctid range</span>
+                    <span className="text-slate-300">{n.ctidBase}–{n.ctidMax}</span>
+                    <span>golden</span>
+                    <span className="text-slate-300">ct{n.goldenCtid}</span>
+                  </div>
+                  <div className="mt-3">
+                    <MetricBar label={`CAPACITY ${used}/${n.maxEmployees}`} pct={pct} tone="violet" />
+                  </div>
+                  <div className="mt-3 flex gap-2">
+                    <button onClick={() => testNode(n.id)} className="rounded border border-edge px-2 py-1 text-[11px] text-slate-300 hover:border-neon/40 hover:text-neon">test</button>
+                    <button onClick={() => toggleNode(n.id, n.status === 'online' ? 'offline' : 'online')} className="rounded border border-edge px-2 py-1 text-[11px] text-slate-300 hover:border-violet/40 hover:text-violet-300">
+                      {n.status === 'online' ? 'disable' : 'enable'}
+                    </button>
+                  </div>
+                </div>
+              )
+            })}
+            {nodes.length === 0 && <div className="card p-6 text-sm text-slate-500">No nodes registered.</div>}
           </div>
         </div>
       )}
@@ -691,6 +837,15 @@ export default function App() {
                 <div className="text-[11px] font-mono uppercase tracking-widest text-slate-500">git-backed deliverable</div>
               </div>
               <button onClick={() => setProj(null)} className="text-slate-500 hover:text-slate-200">✕</button>
+            </div>
+            <div className="mt-4 flex flex-wrap items-center gap-3">
+              <button onClick={() => pushProject(proj.id)} className="rounded-lg border border-neon/50 bg-neon/10 px-3 py-1.5 text-[12px] text-neon hover:bg-neon/20">↑ Push to remote</button>
+              {proj.remoteUrl && (
+                <a href={proj.remoteUrl} target="_blank" rel="noreferrer" className="text-[12px] text-violet-300 underline">
+                  {proj.remoteUrl}
+                </a>
+              )}
+              {proj.lastPushedAt && <span className="text-[11px] font-mono text-slate-500">last push {proj.lastPushedAt.slice(0, 19).replace('T', ' ')}</span>}
             </div>
             <div className="mt-5 grid gap-4 md:grid-cols-[260px_1fr]">
               <div className="card max-h-[60vh] overflow-y-auto p-3">

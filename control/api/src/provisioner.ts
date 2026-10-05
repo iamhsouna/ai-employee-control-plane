@@ -1,8 +1,10 @@
 import { randomBytes } from 'node:crypto'
 import { prisma } from './db.js'
-import { pve } from './pve.js'
+import { createPve, type PveClient } from './pve.js'
+import { nodeExec } from './nodeSsh.js'
 import { config } from './config.js'
 import { publishEvent } from './bus.js'
+import type { Node } from '@prisma/client'
 
 function sanitizeHostname(name: string): string {
   return (
@@ -14,33 +16,86 @@ function sanitizeHostname(name: string): string {
   )
 }
 
-export async function ensureNode() {
-  return prisma.node.upsert({
-    where: { name: config.pve.node },
-    update: {},
-    create: { name: config.pve.node, pveHost: config.pve.url },
+export function nodePveConfig(node: Node) {
+  return {
+    host: node.pveHost,
+    tokenId: node.pveTokenId || config.pve.tokenId,
+    tokenSecret: node.pveTokenSecret || config.pve.tokenSecret,
+    pveNode: node.pveNode || node.name,
+    storage: node.storage,
+  }
+}
+
+export function pveClientFor(node: Node): PveClient {
+  return createPve(nodePveConfig(node))
+}
+
+/** Seed the default node from environment config; fill in any missing fields. */
+export async function ensureNode(): Promise<Node> {
+  const existing = await prisma.node.findUnique({ where: { name: config.pve.node } })
+  if (existing) {
+    if (!existing.pveNode) {
+      return prisma.node.update({ where: { id: existing.id }, data: { pveNode: config.pve.node } })
+    }
+    return existing
+  }
+  return prisma.node.create({
+    data: {
+      name: config.pve.node,
+      pveNode: config.pve.node,
+      pveHost: config.pve.url,
+      pveTokenId: config.pve.tokenId,
+      pveTokenSecret: config.pve.tokenSecret,
+      bridge: config.pve.bridge,
+      gateway: config.pve.gw,
+      ipPrefix: config.pve.ipPrefix,
+      ipStart: 20,
+      ipEnd: 250,
+      goldenCtid: config.pve.goldenCtid,
+      storage: config.pve.storage,
+      ctidBase: config.pve.ctidBase,
+      ctidMax: config.pve.ctidMax,
+    },
   })
 }
 
-async function allocateCtid(): Promise<number> {
-  const rows = await prisma.employee.findMany({ select: { ctid: true } })
-  const used = new Set<number>([config.pve.goldenCtid])
+/** Choose a node for a new employee: most free capacity among online nodes. */
+export async function pickNode(nodeId?: string): Promise<Node> {
+  if (nodeId) {
+    const n = await prisma.node.findUnique({ where: { id: nodeId } })
+    if (!n) throw new Error('node not found')
+    if (n.status !== 'online') throw new Error(`node ${n.name} is ${n.status}`)
+    return n
+  }
+  const nodes = await prisma.node.findMany({
+    where: { status: 'online' },
+    include: { _count: { select: { employees: true } } },
+  })
+  const eligible = nodes.filter((n) => n._count.employees < n.maxEmployees)
+  if (!eligible.length) throw new Error('no node has free capacity')
+  eligible.sort((a, b) => a._count.employees - b._count.employees)
+  return eligible[0]
+}
+
+async function allocateCtid(node: Node): Promise<number> {
+  const rows = await prisma.employee.findMany({ where: { nodeId: node.id }, select: { ctid: true } })
+  const used = new Set<number>([node.goldenCtid])
   for (const r of rows) if (r.ctid) used.add(r.ctid)
-  let id = config.pve.ctidBase
+  let id = node.ctidBase
   while (used.has(id)) id++
-  if (id > config.pve.ctidMax) throw new Error('no free container ids')
+  if (id > node.ctidMax) throw new Error(`node ${node.name}: no free container ids`)
   return id
 }
 
-async function allocateIp(): Promise<string> {
+async function allocateIp(node: Node): Promise<string> {
   const rows = await prisma.employee.findMany({ select: { ip: true } })
   const used = new Set<string>()
   for (const r of rows) if (r.ip) used.add(r.ip)
-  for (let host = 20; host <= 250; host++) {
-    const ip = `${config.pve.ipPrefix}.${host}`
+  for (let host = node.ipStart; host <= node.ipEnd; host++) {
+    const ip = `${node.ipPrefix}.${host}`
     if (!used.has(ip)) return ip
   }
-  throw new Error('no free worker IPs')
+  throw new Error(`node ${node.name}: no free worker IPs`)
 }
 
 export interface CreateEmployeeInput {
@@ -50,12 +105,14 @@ export interface CreateEmployeeInput {
   model?: string
   skills?: unknown[]
   config?: Record<string, unknown>
+  nodeId?: string
 }
 
 export async function createEmployee(input: CreateEmployeeInput) {
-  const node = await ensureNode()
-  const ctid = await allocateCtid()
-  const ip = await allocateIp()
+  await ensureNode()
+  const node = await pickNode(input.nodeId)
+  const ctid = await allocateCtid(node)
+  const ip = await allocateIp(node)
   const emp = await prisma.employee.create({
     data: {
       name: input.name,
@@ -72,7 +129,7 @@ export async function createEmployee(input: CreateEmployeeInput) {
   })
   publishEvent({
     type: 'employee.provisioning',
-    message: `Provisioning ${emp.name} (CT ${ctid}, ${ip})`,
+    message: `Provisioning ${emp.name} on ${node.name} (CT ${ctid}, ${ip})`,
     employeeId: emp.id,
     at: new Date().toISOString(),
   })
@@ -94,7 +151,7 @@ async function failProvision(employeeId: string, err: unknown) {
   })
 }
 
-/** Serialize provisioning: Proxmox locks the source template during a clone. */
+/** Serialize provisioning: Proxmox locks the golden template during a clone. */
 let provisionChain: Promise<void> = Promise.resolve()
 export function provision(employeeId: string): Promise<void> {
   const run = provisionChain.then(() => doProvision(employeeId))
@@ -102,11 +159,11 @@ export function provision(employeeId: string): Promise<void> {
   return run
 }
 
-async function cloneWithRetry(ctid: number, hostname: string): Promise<void> {
+async function cloneWithRetry(client: PveClient, goldenCtid: number, ctid: number, hostname: string): Promise<void> {
   for (let i = 0; i < 30; i++) {
     try {
-      const upid = await pve.clone(config.pve.goldenCtid, ctid, hostname)
-      await pve.waitTask(upid)
+      const upid = await client.clone(goldenCtid, ctid, hostname)
+      await client.waitTask(upid)
       return
     } catch (err) {
       if (String(err).includes('locked')) {
@@ -120,42 +177,53 @@ async function cloneWithRetry(ctid: number, hostname: string): Promise<void> {
 }
 
 async function doProvision(employeeId: string): Promise<void> {
-  const emp = await prisma.employee.findUniqueOrThrow({ where: { id: employeeId } })
+  const emp = await prisma.employee.findUniqueOrThrow({ where: { id: employeeId }, include: { node: true } })
   if (!emp.ctid || !emp.ip) throw new Error('employee missing ctid/ip')
+  const node = emp.node ?? (await ensureNode())
+  const client = pveClientFor(node)
   const ctid = emp.ctid
   const ip = emp.ip
   const hostname = sanitizeHostname(emp.name)
 
   publishEvent({
     type: 'employee.provisioning',
-    message: `Cloning golden template into CT ${ctid}…`,
+    message: `Cloning golden template into CT ${ctid} on ${node.name}…`,
     employeeId,
     at: new Date().toISOString(),
   })
 
-  await cloneWithRetry(ctid, hostname)
-  await pve.setConfig(ctid, {
+  await cloneWithRetry(client, node.goldenCtid, ctid, hostname)
+  // Apply the shared /workspace bind mount as root@pam over SSH (the API token
+  // is not permitted to set bind mount points), then configure networking.
+  try {
+    await nodeExec(node.pveHost, `pct set ${ctid} -mp0 ${config.pve.sharedWorkspaceHost},mp=${config.pve.sharedWorkspaceGuest}`)
+  } catch (err) {
+    publishEvent({
+      type: 'employee.warn',
+      message: `CT ${ctid}: could not apply shared workspace mount: ${String(err).slice(0, 160)}`,
+      employeeId,
+      at: new Date().toISOString(),
+    })
+  }
+  await client.setConfig(ctid, {
     hostname,
     onboot: '1',
     nameserver: config.worker.nameserver,
-    net0: `name=eth0,bridge=${config.pve.bridge},ip=${ip}/24,gw=${config.pve.gw}`,
-    // Shared project workspace bind-mounted from the PVE host so every
-    // employee works on the same files.
-    mp0: `${config.pve.sharedWorkspaceHost},mp=${config.pve.sharedWorkspaceGuest}`,
+    net0: `name=eth0,bridge=${node.bridge},ip=${ip}/24,gw=${node.gateway}`,
   })
-  await pve.start(ctid)
+  await client.start(ctid)
 
   await prisma.employee.update({ where: { id: employeeId }, data: { status: 'provisioning' } })
   publishEvent({
     type: 'employee.booted',
-    message: `CT ${ctid} started, waiting for worker to enroll`,
+    message: `CT ${ctid} started on ${node.name}, waiting for worker to enroll`,
     employeeId,
     at: new Date().toISOString(),
   })
 }
 
 export async function destroyEmployee(employeeId: string, hardDelete = true): Promise<void> {
-  const emp = await prisma.employee.findUnique({ where: { id: employeeId } })
+  const emp = await prisma.employee.findUnique({ where: { id: employeeId }, include: { node: true } })
   if (!emp) return
   publishEvent({
     type: 'employee.destroying',
@@ -163,9 +231,9 @@ export async function destroyEmployee(employeeId: string, hardDelete = true): Pr
     employeeId,
     at: new Date().toISOString(),
   })
-  if (emp.ctid) {
+  if (emp.ctid && emp.node) {
     try {
-      await pve.destroy(emp.ctid)
+      await pveClientFor(emp.node).destroy(emp.ctid)
     } catch (err) {
       publishEvent({
         type: 'employee.error',
@@ -184,7 +252,7 @@ export async function destroyEmployee(employeeId: string, hardDelete = true): Pr
 
 /** Fresh identity: destroy the container and provision a brand new one for the same role. */
 export async function recycleEmployee(employeeId: string): Promise<void> {
-  const emp = await prisma.employee.findUniqueOrThrow({ where: { id: employeeId } })
+  const emp = await prisma.employee.findUniqueOrThrow({ where: { id: employeeId }, include: { node: true } })
   await prisma.employee.update({ where: { id: employeeId }, data: { status: 'recycling', token: null } })
   publishEvent({
     type: 'employee.recycling',
@@ -192,18 +260,19 @@ export async function recycleEmployee(employeeId: string): Promise<void> {
     employeeId,
     at: new Date().toISOString(),
   })
-  if (emp.ctid) {
+  if (emp.ctid && emp.node) {
     try {
-      await pve.destroy(emp.ctid)
+      await pveClientFor(emp.node).destroy(emp.ctid)
     } catch {
       /* ignore */
     }
   }
-  const ctid = await allocateCtid()
-  const ip = await allocateIp()
+  const node = emp.node ?? (await pickNode())
+  const ctid = await allocateCtid(node)
+  const ip = await allocateIp(node)
   await prisma.employee.update({
     where: { id: employeeId },
-    data: { ctid, ip, status: 'provisioning', currentTaskId: null },
+    data: { ctid, ip, status: 'provisioning', currentTaskId: null, nodeId: node.id },
   })
   await provision(employeeId)
 }

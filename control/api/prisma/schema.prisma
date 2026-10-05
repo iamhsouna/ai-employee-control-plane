@@ -9,12 +9,26 @@ datasource db {
 }
 
 model Node {
-  id        String     @id @default(cuid())
-  name      String     @unique
-  pveHost   String
-  status    String     @default("online")
-  createdAt DateTime   @default(now())
-  employees Employee[]
+  id             String     @id @default(cuid())
+  name           String     @unique
+  pveNode        String?
+  pveHost        String
+  pveTokenId     String?
+  pveTokenSecret String?
+  bridge         String     @default("vmbr1")
+  gateway        String     @default("10.10.0.1")
+  ipPrefix       String     @default("10.10.0")
+  ipStart        Int        @default(20)
+  ipEnd          Int        @default(250)
+  goldenCtid     Int        @default(210)
+  storage        String     @default("local-lvm")
+  ctidBase       Int        @default(220)
+  ctidMax        Int        @default(499)
+  maxEmployees   Int        @default(50)
+  labels         Json       @default("[]")
+  status         String     @default("online")
+  createdAt      DateTime   @default(now())
+  employees      Employee[]
 }
 
 model Employee {
@@ -47,6 +61,9 @@ model Project {
   name        String      @unique
   description String?
   repoUrl     String?
+  remoteUrl   String?
+  autoPush    Boolean     @default(true)
+  lastPushedAt DateTime?
   createdAt   DateTime    @default(now())
   objectives  Objective[]
   tasks       Task[]

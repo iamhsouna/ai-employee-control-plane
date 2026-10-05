@@ -2,8 +2,8 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { prisma } from './db.js'
 import { bearer, signAdmin, verifyAdmin } from './auth.js'
 import { config } from './config.js'
-import { createEmployee, destroyEmployee, recycleEmployee } from './provisioner.js'
-import { createObjective, logEvent, tick } from './orchestrator.js'
+import { createEmployee, destroyEmployee, pveClientFor, recycleEmployee } from './provisioner.js'
+import { createObjective, logEvent, pushProjectById, tick } from './orchestrator.js'
 import { ensureProject, gitLog, gitShow, listTree, readProjectFile } from './git.js'
 
 async function authAdmin(req: FastifyRequest, reply: FastifyReply) {
@@ -25,14 +25,75 @@ export async function adminRoutes(app: FastifyInstance) {
     secured.addHook('preHandler', authAdmin)
 
     secured.get('/api/overview', async () => {
-      const [employees, objectives, tasks, events, projects] = await Promise.all([
+      const [employees, objectives, tasks, events, projects, nodes] = await Promise.all([
         prisma.employee.findMany({ orderBy: { createdAt: 'asc' } }),
         prisma.objective.findMany({ orderBy: { createdAt: 'desc' }, take: 20, include: { tasks: true } }),
         prisma.task.findMany({ orderBy: { createdAt: 'desc' }, take: 200 }),
         prisma.event.findMany({ orderBy: { createdAt: 'desc' }, take: 50 }),
         prisma.project.findMany({ orderBy: { createdAt: 'asc' } }),
+        prisma.node.findMany({ include: { _count: { select: { employees: true } } }, orderBy: { createdAt: 'asc' } }),
       ])
-      return { employees, objectives, tasks, events, projects }
+      return { employees, objectives, tasks, events, projects, nodes }
+    })
+
+    /* Nodes (infrastructure / scale-out) */
+    secured.get('/api/nodes', async () =>
+      prisma.node.findMany({ include: { _count: { select: { employees: true } } }, orderBy: { createdAt: 'asc' } }),
+    )
+    secured.post('/api/nodes', async (req, reply) => {
+      const b = (req.body ?? {}) as any
+      if (!b.name || !b.pveHost) return reply.code(400).send({ error: 'name and pveHost required' })
+      const exists = await prisma.node.findUnique({ where: { name: b.name } })
+      if (exists) return reply.code(409).send({ error: 'node name already exists' })
+      const node = await prisma.node.create({
+        data: {
+          name: b.name,
+          pveNode: b.pveNode ?? b.name,
+          pveHost: b.pveHost,
+          pveTokenId: b.pveTokenId ?? null,
+          pveTokenSecret: b.pveTokenSecret ?? null,
+          bridge: b.bridge ?? 'vmbr1',
+          gateway: b.gateway ?? '10.10.0.1',
+          ipPrefix: b.ipPrefix ?? '10.10.0',
+          ipStart: Number(b.ipStart ?? 20),
+          ipEnd: Number(b.ipEnd ?? 250),
+          goldenCtid: Number(b.goldenCtid ?? 210),
+          storage: b.storage ?? 'local-lvm',
+          ctidBase: Number(b.ctidBase ?? 220),
+          ctidMax: Number(b.ctidMax ?? 499),
+          maxEmployees: Number(b.maxEmployees ?? 50),
+          labels: (b.labels ?? []) as any,
+        },
+      })
+      await logEvent('node.registered', `Node "${node.name}" registered (${node.pveHost})`, {})
+      return reply.code(201).send(node)
+    })
+    secured.patch('/api/nodes/:id', async (req) => {
+      const b = (req.body ?? {}) as any
+      const data: any = {}
+      for (const k of ['pveHost', 'pveTokenId', 'pveTokenSecret', 'bridge', 'gateway', 'ipPrefix', 'goldenCtid', 'storage', 'status', 'pveNode']) {
+        if (k in b) data[k] = b[k]
+      }
+      for (const k of ['ipStart', 'ipEnd', 'ctidBase', 'ctidMax', 'maxEmployees']) if (k in b) data[k] = Number(b[k])
+      if ('labels' in b) data.labels = b.labels
+      return prisma.node.update({ where: { id: (req.params as any).id }, data })
+    })
+    secured.delete('/api/nodes/:id', async (req, reply) => {
+      const id = (req.params as any).id
+      const count = await prisma.employee.count({ where: { nodeId: id } })
+      if (count > 0) return reply.code(409).send({ error: `node still hosts ${count} employees` })
+      await prisma.node.delete({ where: { id } })
+      return { ok: true }
+    })
+    secured.post('/api/nodes/:id/test', async (req, reply) => {
+      const node = await prisma.node.findUnique({ where: { id: (req.params as any).id } })
+      if (!node) return reply.code(404).send({ error: 'not found' })
+      try {
+        const s = await pveClientFor(node).nodeStatus()
+        return { ok: true, node: node.name, pve: s }
+      } catch (err) {
+        return reply.code(502).send({ ok: false, error: String(err) })
+      }
     })
 
     /* Employees */
@@ -140,6 +201,23 @@ export async function adminRoutes(app: FastifyInstance) {
       const hash = (req.query as any).hash
       if (!hash) return reply.code(400).send({ error: 'hash required' })
       return { diff: await gitShow(p.name, hash) }
+    })
+
+    secured.post('/api/projects/:id/push', async (req, reply) => {
+      const p = await prisma.project.findUnique({ where: { id: (req.params as any).id } })
+      if (!p) return reply.code(404).send({ error: 'not found' })
+      const r = await pushProjectById(p.id)
+      if (!r) return reply.code(400).send({ error: 'push failed or no Git remote configured' })
+      return r
+    })
+
+    secured.patch('/api/projects/:id', async (req) => {
+      const b = (req.body ?? {}) as any
+      const data: any = {}
+      if ('description' in b) data.description = b.description
+      if ('autoPush' in b) data.autoPush = !!b.autoPush
+      if ('remoteUrl' in b) data.remoteUrl = b.remoteUrl
+      return prisma.project.update({ where: { id: (req.params as any).id }, data })
     })
 
     /* Objectives */
