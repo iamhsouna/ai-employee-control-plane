@@ -2,6 +2,8 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { prisma } from './db.js'
 import { issueToken } from './provisioner.js'
 import { completeTask, logEvent, markRunning } from './orchestrator.js'
+import { recordUsage } from './metering.js'
+import { raiseAlert } from './alerts.js'
 
 function normalizeIp(ip?: string): string | undefined {
   return ip?.replace(/^::ffff:/, '')
@@ -85,13 +87,26 @@ export async function workerRoutes(app: FastifyInstance) {
   app.post('/api/worker/events', async (req, reply) => {
     const emp = await authWorker(req, reply)
     if (!emp) return
-    const body = (req.body ?? {}) as { taskId?: string; type?: string; message?: string; data?: unknown }
+    const body = (req.body ?? {}) as { taskId?: string; type?: string; message?: string; data?: any }
     if (!body.message) return reply.code(400).send({ error: 'message required' })
     await logEvent(body.type ?? 'worker.log', body.message, {
       taskId: body.taskId ?? null,
       employeeId: emp.id,
       data: body.data,
     })
+    // Surface model/quota failures as alerts (deduped per model).
+    if (body.type === 'worker.warn' && /failed/i.test(body.message)) {
+      const model = body.data?.model ?? 'unknown'
+      await raiseAlert({
+        severity: 'warning',
+        type: 'quota',
+        title: `Model unavailable: ${model}`,
+        message: `${emp.name}: ${body.message.slice(0, 200)}`,
+        employeeId: emp.id,
+        dedupeKey: `quota:${model}`,
+        dedupeWindowMs: 30 * 60 * 1000,
+      })
+    }
     return { ok: true }
   })
 
@@ -99,10 +114,30 @@ export async function workerRoutes(app: FastifyInstance) {
   app.post('/api/worker/complete', async (req, reply) => {
     const emp = await authWorker(req, reply)
     if (!emp) return
-    const body = (req.body ?? {}) as { taskId?: string; output?: string; error?: string }
+    const body = (req.body ?? {}) as {
+      taskId?: string
+      output?: string
+      error?: string
+      model?: string
+      usage?: Record<string, number>
+    }
     if (!body.taskId) return reply.code(400).send({ error: 'taskId required' })
     const task = await prisma.task.findUnique({ where: { id: body.taskId } })
     if (!task || task.assigneeId !== emp.id) return reply.code(403).send({ error: 'not your task' })
+    if (body.usage) {
+      await recordUsage({
+        employeeId: emp.id,
+        taskId: task.id,
+        projectId: task.projectId,
+        model: body.model || emp.model,
+        inputTokens: body.usage.inputTokens,
+        outputTokens: body.usage.outputTokens,
+        reasoningTokens: body.usage.reasoningTokens,
+        cacheReadTokens: body.usage.cacheReadTokens,
+        cacheWriteTokens: body.usage.cacheWriteTokens,
+        cost: body.usage.cost,
+      })
+    }
     await completeTask(body.taskId, { output: body.output, error: body.error })
     return { ok: true }
   })

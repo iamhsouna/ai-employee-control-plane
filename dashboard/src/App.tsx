@@ -78,6 +78,45 @@ interface NodeInfo {
   labels?: string[]
   _count?: { employees: number }
 }
+interface Alert {
+  id: string
+  severity: string
+  type: string
+  title: string
+  message: string
+  acknowledged: boolean
+  createdAt: string
+}
+interface Bucket {
+  key: string
+  cost: number
+  tokens: number
+  requests: number
+}
+interface UsageSummary {
+  monthCost: number
+  dayCost: number
+  monthTokens: number
+  dayTokens: number
+  requests: number
+  byModel: Bucket[]
+  byEmployee: Bucket[]
+  byProject: Bucket[]
+  byDay: Bucket[]
+  budgets: { monthlyUsd: number | null; dailyUsd: number | null; enforce: boolean }
+}
+interface Stat {
+  employeeId: string
+  name: string
+  role: string
+  model: string
+  done: number
+  failed: number
+  successRate: number
+  avgSeconds: number
+  cost: number
+  tokens: number
+}
 interface TreeNode {
   name: string
   path: string
@@ -166,6 +205,70 @@ function MetricBar({ label, pct, tone = 'neon' }: { label: string; pct: number; 
       </div>
     </div>
   )
+}
+
+function BarList({ items }: { items: { label: string; value: number; sub?: string }[] }) {
+  const max = Math.max(1, ...items.map((i) => i.value))
+  if (!items.length) return <div className="text-[11px] text-slate-600">no data yet</div>
+  return (
+    <div className="space-y-2">
+      {items.map((it, i) => (
+        <div key={i}>
+          <div className="flex justify-between text-[11px] font-mono text-slate-400">
+            <span className="truncate">{it.label}</span>
+            <span className="shrink-0">
+              {it.value.toLocaleString()} tok {it.sub ? `· ${it.sub}` : ''}
+            </span>
+          </div>
+          <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-edge">
+            <div className="h-full bg-gradient-to-r from-neon to-violet" style={{ width: `${(it.value / max) * 100}%` }} />
+          </div>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function BudgetEditor({
+  budgets,
+  onSave,
+}: {
+  budgets: { monthlyUsd: number | null; dailyUsd: number | null; enforce: boolean }
+  onSave: (b: any) => void
+}) {
+  const [monthly, setMonthly] = useState(budgets.monthlyUsd?.toString() ?? '')
+  const [daily, setDaily] = useState(budgets.dailyUsd?.toString() ?? '')
+  const [enforce, setEnforce] = useState(budgets.enforce)
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault()
+        onSave({ monthlyBudgetUsd: monthly === '' ? null : Number(monthly), dailyBudgetUsd: daily === '' ? null : Number(daily), enforce })
+      }}
+      className="card flex flex-wrap items-end gap-4 p-4"
+    >
+      <div className="flex flex-col gap-1">
+        <span className="text-[10px] font-mono uppercase text-slate-500">monthly budget (usd)</span>
+        <input value={monthly} onChange={(e) => setMonthly(e.target.value)} placeholder="unlimited" className="w-40 rounded border border-edge bg-ink px-2 py-1.5 text-sm outline-none focus:border-neon" />
+      </div>
+      <div className="flex flex-col gap-1">
+        <span className="text-[10px] font-mono uppercase text-slate-500">daily budget (usd)</span>
+        <input value={daily} onChange={(e) => setDaily(e.target.value)} placeholder="unlimited" className="w-40 rounded border border-edge bg-ink px-2 py-1.5 text-sm outline-none focus:border-neon" />
+      </div>
+      <label className="flex items-center gap-2 text-[12px] text-slate-300">
+        <input type="checkbox" checked={enforce} onChange={(e) => setEnforce(e.target.checked)} className="accent-neon" /> enforce (pause dispatch over budget)
+      </label>
+      <button className="rounded-lg border border-neon/50 bg-neon/10 px-4 py-2 text-sm text-neon hover:bg-neon/20">Save budgets</button>
+    </form>
+  )
+}
+
+function severityCls(s: string) {
+  return s === 'critical'
+    ? 'text-rose-300 border-rose-400/40 bg-rose-400/10'
+    : s === 'warning'
+      ? 'text-amber-300 border-amber-400/40 bg-amber-400/10'
+      : 'text-sky-300 border-sky-400/40 bg-sky-400/10'
 }
 
 function EmployeeCard({ e, onRecycle, onDestroy, onOpen }: { e: Employee; onRecycle: () => void; onDestroy: () => void; onOpen: () => void }) {
@@ -268,13 +371,17 @@ function EmployeeForm({ onCreated }: { onCreated: () => void }) {
   const [name, setName] = useState('')
   const [role, setRole] = useState('developer')
   const [model, setModel] = useState('opencode/big-pickle')
+  const [budget, setBudget] = useState('')
   const [busy, setBusy] = useState(false)
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!name) return
     setBusy(true)
     try {
-      await api('/employees', { method: 'POST', body: JSON.stringify({ name, role, model }) })
+      await api('/employees', {
+        method: 'POST',
+        body: JSON.stringify({ name, role, model, monthlyBudgetUsd: budget === '' ? null : Number(budget) }),
+      })
       setName('')
       onCreated()
     } finally {
@@ -302,6 +409,10 @@ function EmployeeForm({ onCreated }: { onCreated: () => void }) {
             <option key={m}>{m}</option>
           ))}
         </select>
+      </div>
+      <div className="flex flex-col gap-1">
+        <label className="text-[10px] font-mono uppercase text-slate-500">monthly budget $</label>
+        <input value={budget} onChange={(e) => setBudget(e.target.value)} placeholder="∞" className="w-24 rounded border border-edge bg-ink px-2 py-1.5 text-sm outline-none focus:border-neon" />
       </div>
       <button disabled={busy} className="rounded-lg border border-neon/50 bg-neon/10 px-4 py-2 text-sm text-neon hover:bg-neon/20 disabled:opacity-40">
         {busy ? 'Provisioning…' : '+ Provision employee'}
@@ -398,13 +509,19 @@ function NodeForm({ onCreate }: { onCreate: (p: any) => void }) {
 /* ---------------------------------- app ----------------------------------- */
 export default function App() {
   const [authed, setAuthed] = useState(!!getToken())
-  const [tab, setTab] = useState<'command' | 'fleet' | 'projects' | 'nodes' | 'activity'>('command')
+  const [tab, setTab] = useState<'command' | 'fleet' | 'projects' | 'nodes' | 'usage' | 'activity'>('command')
   const [employees, setEmployees] = useState<Employee[]>([])
   const [objectives, setObjectives] = useState<Objective[]>([])
   const [tasks, setTasks] = useState<Task[]>([])
   const [events, setEvents] = useState<Ev[]>([])
   const [projects, setProjects] = useState<Project[]>([])
   const [nodes, setNodes] = useState<NodeInfo[]>([])
+  const [alerts, setAlerts] = useState<Alert[]>([])
+  const [showAlerts, setShowAlerts] = useState(false)
+  const [usage, setUsage] = useState<UsageSummary | null>(null)
+  const [perfStats, setPerfStats] = useState<Stat[]>([])
+  const [messages, setMessages] = useState<{ id: string; role: string; content: string; createdAt: string }[]>([])
+  const [chatText, setChatText] = useState('')
   const [proj, setProj] = useState<Project | null>(null)
   const [tree, setTree] = useState<TreeNode[]>([])
   const [commits, setCommits] = useState<Commit[]>([])
@@ -427,6 +544,7 @@ export default function App() {
       setEvents(o.events || [])
       setProjects(o.projects || [])
       setNodes(o.nodes || [])
+      setAlerts(o.alerts || [])
     } catch {
       /* ignore */
     }
@@ -462,6 +580,35 @@ export default function App() {
       ws?.close()
     }
   }, [authed, refresh])
+
+  useEffect(() => {
+    if (!authed || tab !== 'usage') return
+    const load = async () => {
+      try {
+        setUsage(await api('/usage'))
+        setPerfStats(await api('/stats'))
+      } catch {
+        /* ignore */
+      }
+    }
+    load()
+    const iv = setInterval(load, 6000)
+    return () => clearInterval(iv)
+  }, [authed, tab])
+
+  useEffect(() => {
+    if (!authed || !selectedEmp) return
+    const load = async () => {
+      try {
+        setMessages(await api(`/employees/${selectedEmp.id}/messages`))
+      } catch {
+        /* ignore */
+      }
+    }
+    load()
+    const iv = setInterval(load, 4000)
+    return () => clearInterval(iv)
+  }, [authed, selectedEmp])
 
   const stats = useMemo(() => {
     const online = employees.filter((e) => e.status === 'online' || e.status === 'busy').length
@@ -542,6 +689,26 @@ export default function App() {
     await api(`/nodes/${id}`, { method: 'PATCH', body: JSON.stringify({ status }) })
     await refresh()
   }
+  const ackAlert = async (id: string) => {
+    await api(`/alerts/${id}/ack`, { method: 'POST' })
+    await refresh()
+  }
+  const ackAll = async () => {
+    await api('/alerts/ack-all', { method: 'POST' })
+    await refresh()
+  }
+  const saveBudgets = async (b: any) => {
+    await api('/settings', { method: 'PUT', body: JSON.stringify(b) })
+    setUsage(await api('/usage'))
+  }
+  const sendChat = async () => {
+    if (!chatText.trim() || !selectedEmp) return
+    const text = chatText
+    setChatText('')
+    setMessages((m) => [...m, { id: 'tmp', role: 'user', content: text, createdAt: new Date().toISOString() }])
+    await api(`/employees/${selectedEmp.id}/chat`, { method: 'POST', body: JSON.stringify({ text }) })
+    setMessages(await api(`/employees/${selectedEmp.id}/messages`))
+  }
 
   if (!authed) return <Login onDone={() => setAuthed(true)} />
 
@@ -557,6 +724,17 @@ export default function App() {
           </div>
         </div>
         <div className="flex items-center gap-4">
+          <button
+            onClick={() => setShowAlerts(true)}
+            className="relative rounded-lg border border-edge px-3 py-1.5 text-sm text-slate-300 hover:border-amber-400/50 hover:text-amber-300"
+          >
+            🔔
+            {alerts.length > 0 && (
+              <span className="absolute -right-1 -top-1 grid h-4 min-w-[1rem] place-items-center rounded-full bg-rose-500 px-1 text-[10px] font-bold text-white">
+                {alerts.length}
+              </span>
+            )}
+          </button>
           <div className="flex items-center gap-2 text-[11px] font-mono text-slate-400">
             <span className={`h-2 w-2 rounded-full ${wsState === 'open' ? 'bg-emerald-400' : 'bg-rose-400'}`} />
             {wsState === 'open' ? 'live' : wsState}
@@ -582,7 +760,7 @@ export default function App() {
 
       {/* tabs */}
       <div className="mb-4 flex gap-2">
-        {(['command', 'fleet', 'projects', 'nodes', 'activity'] as const).map((t) => (
+        {(['command', 'fleet', 'projects', 'nodes', 'usage', 'activity'] as const).map((t) => (
           <button
             key={t}
             onClick={() => setTab(t)}
@@ -733,6 +911,68 @@ export default function App() {
         </div>
       )}
 
+      {tab === 'usage' && (
+        <div className="space-y-5">
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+            {(
+              [
+                ['Spend this month', `$${(usage?.monthCost ?? 0).toFixed(4)}`],
+                ['Spend today', `$${(usage?.dayCost ?? 0).toFixed(4)}`],
+                ['Tokens this month', (usage?.monthTokens ?? 0).toLocaleString()],
+                ['Requests', String(usage?.requests ?? 0)],
+              ] as const
+            ).map(([k, v]) => (
+              <div key={k} className="card p-4">
+                <div className="text-[10px] font-mono uppercase tracking-widest text-slate-500">{k}</div>
+                <div className="mt-1 text-2xl font-semibold text-neon">{v}</div>
+              </div>
+            ))}
+          </div>
+          <div className="grid gap-5 lg:grid-cols-2">
+            <div className="card p-4">
+              <div className="mb-3 text-[11px] font-mono uppercase tracking-widest text-slate-500">tokens by model</div>
+              <BarList items={(usage?.byModel ?? []).map((b) => ({ label: b.key.replace('opencode/', ''), value: b.tokens, sub: `${b.requests} req · $${b.cost.toFixed(4)}` }))} />
+            </div>
+            <div className="card p-4">
+              <div className="mb-3 text-[11px] font-mono uppercase tracking-widest text-slate-500">tokens by employee</div>
+              <BarList items={(usage?.byEmployee ?? []).map((b) => ({ label: b.key, value: b.tokens, sub: `${b.requests} req · $${b.cost.toFixed(4)}` }))} />
+            </div>
+            <div className="card p-4">
+              <div className="mb-3 text-[11px] font-mono uppercase tracking-widest text-slate-500">daily tokens (30d)</div>
+              <BarList items={(usage?.byDay ?? []).map((b) => ({ label: b.key.slice(5), value: b.tokens, sub: `$${b.cost.toFixed(4)}` }))} />
+            </div>
+            <div className="card p-4">
+              <div className="mb-3 text-[11px] font-mono uppercase tracking-widest text-slate-500">employee performance</div>
+              <table className="w-full text-[11px] font-mono">
+                <thead>
+                  <tr className="text-slate-500">
+                    <th className="text-left">employee</th>
+                    <th>done</th>
+                    <th>fail</th>
+                    <th>rate</th>
+                    <th>avg</th>
+                    <th className="text-right">tokens</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {perfStats.map((s) => (
+                    <tr key={s.employeeId} className="border-t border-edge/40">
+                      <td className="py-1 text-slate-300">{s.name}</td>
+                      <td className="text-center text-emerald-300">{s.done}</td>
+                      <td className="text-center text-rose-300">{s.failed}</td>
+                      <td className="text-center text-slate-300">{(s.successRate * 100).toFixed(0)}%</td>
+                      <td className="text-center text-slate-400">{s.avgSeconds}s</td>
+                      <td className="text-right text-slate-400">{s.tokens.toLocaleString()}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+          {usage && <BudgetEditor budgets={usage.budgets} onSave={saveBudgets} />}
+        </div>
+      )}
+
       {tab === 'activity' && (
         <div className="card p-4">
           <div className="mb-3 text-[11px] font-mono uppercase tracking-widest text-slate-500">fleet activity stream</div>
@@ -815,6 +1055,54 @@ export default function App() {
               <div className="card p-3"><div className="text-slate-500">address</div><div className="text-slate-200">{selectedEmp.ip}</div></div>
               <div className="card p-3"><div className="text-slate-500">last heartbeat</div><div className="text-slate-200">{(selectedEmp.lastHeartbeat || '').slice(11, 19)}</div></div>
             </div>
+            {(() => {
+              const st = perfStats.find((s) => s.employeeId === selectedEmp.id)
+              return st ? (
+                <div className="mt-4 grid grid-cols-4 gap-2 text-center">
+                  <div className="card p-2">
+                    <div className="text-[10px] font-mono text-slate-500">done</div>
+                    <div className="text-slate-200">{st.done}</div>
+                  </div>
+                  <div className="card p-2">
+                    <div className="text-[10px] font-mono text-slate-500">failed</div>
+                    <div className="text-rose-300">{st.failed}</div>
+                  </div>
+                  <div className="card p-2">
+                    <div className="text-[10px] font-mono text-slate-500">success</div>
+                    <div className="text-emerald-300">{(st.successRate * 100).toFixed(0)}%</div>
+                  </div>
+                  <div className="card p-2">
+                    <div className="text-[10px] font-mono text-slate-500">tokens</div>
+                    <div className="text-slate-200">{st.tokens.toLocaleString()}</div>
+                  </div>
+                </div>
+              ) : null
+            })()}
+
+            <div className="mt-6 text-[11px] font-mono uppercase tracking-widest text-slate-500">direct channel</div>
+            <div className="mt-2 max-h-64 space-y-2 overflow-y-auto rounded-lg border border-edge bg-black/30 p-3">
+              {messages.length === 0 && <div className="text-[11px] text-slate-600">Send a message to talk to this employee directly.</div>}
+              {messages.map((m) => (
+                <div key={m.id} className={`text-[12px] ${m.role === 'user' ? 'text-right' : 'text-left'}`}>
+                  <span className={`inline-block max-w-[85%] whitespace-pre-wrap rounded-lg px-3 py-1.5 ${m.role === 'user' ? 'bg-cyan-400/10 text-cyan-100' : 'bg-violet/10 text-slate-200'}`}>
+                    {m.content}
+                  </span>
+                </div>
+              ))}
+            </div>
+            <div className="mt-2 flex gap-2">
+              <input
+                value={chatText}
+                onChange={(e) => setChatText(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && sendChat()}
+                placeholder="message the employee…"
+                className="flex-1 rounded-lg border border-edge bg-ink px-3 py-2 text-sm outline-none focus:border-neon"
+              />
+              <button onClick={sendChat} className="rounded-lg border border-neon/50 bg-neon/10 px-4 text-sm text-neon hover:bg-neon/20">
+                Send
+              </button>
+            </div>
+
             <div className="mt-6 text-[11px] font-mono uppercase tracking-widest text-slate-500">recent tasks</div>
             <div className="mt-2 space-y-2">
               {(selectedEmp as any).tasks?.map((t: Task) => (
@@ -895,6 +1183,37 @@ export default function App() {
                 ))}
                 {commits.length === 0 && <div className="text-[11px] text-slate-600">no commits yet</div>}
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* alerts drawer */}
+      {showAlerts && (
+        <div className="fixed inset-0 z-50 flex justify-end bg-black/60" onClick={() => setShowAlerts(false)}>
+          <div className="h-full w-full max-w-xl overflow-y-auto border-l border-edge bg-ink p-6" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between">
+              <div className="text-lg font-semibold text-slate-100">Alerts</div>
+              <div className="flex items-center gap-2">
+                <button onClick={ackAll} className="rounded border border-edge px-2 py-1 text-[11px] text-slate-300 hover:border-neon/40 hover:text-neon">ack all</button>
+                <button onClick={() => setShowAlerts(false)} className="text-slate-500 hover:text-slate-200">✕</button>
+              </div>
+            </div>
+            <div className="mt-4 space-y-2">
+              {alerts.length === 0 && <div className="text-[12px] text-slate-600">No active alerts. All clear.</div>}
+              {alerts.map((a) => (
+                <div key={a.id} className={`rounded-lg border p-3 ${severityCls(a.severity)}`}>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[12px] font-semibold">{a.title}</span>
+                    <div className="flex items-center gap-2">
+                      <span className="text-[10px] font-mono uppercase opacity-70">{a.severity}</span>
+                      <button onClick={() => ackAlert(a.id)} className="text-[11px] underline opacity-80 hover:opacity-100">ack</button>
+                    </div>
+                  </div>
+                  <div className="mt-1 text-[11px] opacity-80">{a.message}</div>
+                  <div className="mt-1 text-[10px] font-mono opacity-50">{a.type} · {a.createdAt.slice(0, 19).replace('T', ' ')}</div>
+                </div>
+              ))}
             </div>
           </div>
         </div>

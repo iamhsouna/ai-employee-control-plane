@@ -2,6 +2,9 @@ import { prisma } from './db.js'
 import { publishEvent } from './bus.js'
 import { config } from './config.js'
 import { pushProject } from './git.js'
+import { employeeMonthSpend, orgMonthSpend } from './metering.js'
+import { raiseAlert } from './alerts.js'
+import { getSettings } from './settings.js'
 
 /* ------------------------------------------------------------------ */
 /* Event log                                                           */
@@ -124,6 +127,25 @@ export async function createObjective(prompt: string, projectId?: string) {
   await logEvent('objective.created', `New objective: ${prompt.slice(0, 120)}`, { data: { objectiveId: objective.id } })
   void tick()
   return objective
+}
+
+/** Send a direct message to an employee; runs as a chat task and replies into the thread. */
+export async function createChat(employeeId: string, text: string) {
+  const emp = await prisma.employee.findUniqueOrThrow({ where: { id: employeeId } })
+  await prisma.message.create({ data: { employeeId, role: 'user', content: text } })
+  const task = await prisma.task.create({
+    data: {
+      kind: 'chat',
+      role: emp.role,
+      title: `Chat with ${emp.name}`,
+      description: text,
+      state: 'assigned',
+      assigneeId: emp.id,
+    },
+  })
+  await logEvent('chat.message', `${emp.name} received a message`, { employeeId, taskId: task.id })
+  void tick()
+  return task
 }
 
 async function materializePlan(
@@ -251,6 +273,13 @@ export async function completeTask(taskId: string, result: { output?: string; er
     data: { state: 'done', output: result.output ?? '', error: null, finishedAt: new Date() },
   })
   await logEvent('task.done', `Task "${task.title}" completed`, { taskId: task.id, employeeId: task.assigneeId })
+
+  if (task.kind === 'chat' && task.assigneeId) {
+    const emp = await prisma.employee.findUnique({ where: { id: task.assigneeId } })
+    await prisma.message.create({ data: { employeeId: task.assigneeId, role: 'assistant', content: result.output ?? '' } })
+    await logEvent('chat.reply', `${emp?.name ?? 'employee'} replied`, { employeeId: task.assigneeId, taskId: task.id })
+  }
+
   await releaseEmployee(task)
 
   if (task.kind === 'plan') await materializePlan(task, result.output ?? '')
@@ -276,6 +305,14 @@ async function handleFailure(task: { id: string; title: string; assigneeId: stri
       data: { state: 'failed', error, finishedAt: new Date() },
     })
     await logEvent('task.failed', `Task "${task.title}" failed permanently: ${error}`, { taskId: task.id, data: { error } })
+    await raiseAlert({
+      severity: 'warning',
+      type: 'task_failed',
+      title: `Task failed: ${task.title}`,
+      message: error.slice(0, 200),
+      data: { taskId: task.id },
+      dedupeKey: `task_failed:${task.id}`,
+    })
     if (task.objectiveId) {
       await prisma.objective.update({
         where: { id: task.objectiveId },
@@ -338,9 +375,22 @@ async function assignReady() {
   const states = new Map(all.map((t) => [t.id, t.state]))
 
   const heartbeatCutoff = new Date(Date.now() - 60_000)
-  const employees = await prisma.employee.findMany({
-    where: { status: 'online', currentTaskId: null, lastHeartbeat: { gt: heartbeatCutoff } },
-  })
+
+  // Budget enforcement: pause the whole queue if the org is over its monthly
+  // budget, and never assign to an employee over its own budget.
+  let empSpend = new Map<string, number>()
+  const settings = await getSettings()
+  if (settings.monthlyBudgetUsd != null) {
+    const spend = await orgMonthSpend()
+    if (settings.enforce && spend >= settings.monthlyBudgetUsd) return
+  }
+  empSpend = await employeeMonthSpend()
+
+  const employees = (
+    await prisma.employee.findMany({
+      where: { status: 'online', currentTaskId: null, lastHeartbeat: { gt: heartbeatCutoff } },
+    })
+  ).filter((e) => !(e.monthlyBudgetUsd != null && (empSpend.get(e.id) ?? 0) >= e.monthlyBudgetUsd))
   if (!employees.length) return
 
   const available = [...employees]

@@ -119,13 +119,16 @@ async function heartbeat() {
 function runOpenCode(prompt, workspace, model) {
   return new Promise((resolve) => {
     // --auto auto-approves tool permissions so the agent never blocks on a
-    // prompt (there is no TTY inside the worker).
-    const child = spawn(OPENCODE_BIN, ['run', '--auto', '--model', model, prompt], {
+    // prompt (there is no TTY inside the worker). --format json gives us raw
+    // events including per-step token usage and cost for metering.
+    const child = spawn(OPENCODE_BIN, ['run', '--auto', '--format', 'json', '--model', model, prompt], {
       cwd: workspace,
       env: { ...process.env, CI: '1' },
       stdio: ['ignore', 'pipe', 'pipe'],
     })
-    let out = ''
+    let buf = ''
+    let text = ''
+    const usage = { inputTokens: 0, outputTokens: 0, reasoningTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, cost: 0 }
     let settled = false
     const finish = (result) => {
       if (settled) return
@@ -139,20 +142,54 @@ function runOpenCode(prompt, workspace, model) {
       } catch {
         /* ignore */
       }
-      finish({ code: -1, output: out, error: `task execution timed out after ${TASK_EXEC_TIMEOUT_MS}ms` })
+      finish({ code: -1, output: text, usage, error: `task execution timed out after ${TASK_EXEC_TIMEOUT_MS}ms` })
     }, TASK_EXEC_TIMEOUT_MS)
-    const onData = (buf) => {
-      const text = buf.toString()
-      out += text
-      for (const line of text.split('\n')) {
-        const t = line.trim()
-        if (t) void api('POST', '/api/worker/events', { taskId: currentTaskId, type: 'worker.log', message: t }, identity.token)
+
+    const handleLine = (line) => {
+      const t = line.trim()
+      if (!t) return
+      let ev
+      try {
+        ev = JSON.parse(t)
+      } catch {
+        void api('POST', '/api/worker/events', { taskId: currentTaskId, type: 'worker.log', message: t }, identity.token)
+        return
+      }
+      if (ev.type === 'text' && ev.part?.text) {
+        text += ev.part.text
+        void api('POST', '/api/worker/events', { taskId: currentTaskId, type: 'worker.log', message: ev.part.text }, identity.token)
+      } else if (ev.type === 'step_finish' && ev.part?.tokens) {
+        const tk = ev.part.tokens
+        usage.inputTokens += tk.input || 0
+        usage.outputTokens += tk.output || 0
+        usage.reasoningTokens += tk.reasoning || 0
+        usage.cacheReadTokens += tk.cache?.read || 0
+        usage.cacheWriteTokens += tk.cache?.write || 0
+        usage.cost += ev.part.cost || 0
+      } else if (ev.type === 'tool' && ev.part) {
+        void api(
+          'POST',
+          '/api/worker/events',
+          { taskId: currentTaskId, type: 'worker.tool', message: `tool: ${ev.part.tool || ev.part.name || 'unknown'}` },
+          identity.token,
+        )
+      }
+    }
+    const onData = (b) => {
+      buf += b.toString()
+      let idx
+      while ((idx = buf.indexOf('\n')) >= 0) {
+        handleLine(buf.slice(0, idx))
+        buf = buf.slice(idx + 1)
       }
     }
     child.stdout.on('data', onData)
     child.stderr.on('data', onData)
-    child.on('error', (err) => finish({ code: -1, output: out, error: String(err) }))
-    child.on('close', (code) => finish({ code: code ?? -1, output: out, error: code === 0 ? undefined : `opencode exited ${code}` }))
+    child.on('error', (err) => finish({ code: -1, output: text, usage, error: String(err) }))
+    child.on('close', (code) => {
+      if (buf.trim()) handleLine(buf)
+      finish({ code: code ?? -1, output: text, usage, error: code === 0 ? undefined : `opencode exited ${code}` })
+    })
   })
 }
 
@@ -213,15 +250,21 @@ async function executeTask(task) {
     let code = -1
     let output = ''
     let error
+    let usedModel = identity.model
+    const totUsage = { inputTokens: 0, outputTokens: 0, reasoningTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, cost: 0 }
     for (const model of models) {
       log(`running with model ${model}`)
       const r = await runOpenCode(task.description, workspace, model)
       code = r.code
       output = r.output
       error = r.error
-      if (code === 0) break
+      if (r.usage) for (const k of Object.keys(totUsage)) totUsage[k] += r.usage[k] || 0
+      if (code === 0) {
+        usedModel = model
+        break
+      }
       log(`model ${model} failed (${error}); trying fallback`)
-      void api('POST', '/api/worker/events', { taskId: task.id, type: 'worker.warn', message: `model ${model} failed: ${error}` }, identity.token)
+      void api('POST', '/api/worker/events', { taskId: task.id, type: 'worker.warn', message: `model ${model} failed: ${error}`, data: { model } }, identity.token)
     }
     log(`✔ task ${task.id} finished (code ${code})`)
     if (code === 0) {
@@ -230,7 +273,18 @@ async function executeTask(task) {
         void api('POST', '/api/worker/events', { taskId: task.id, type: 'task.commit', message: `committed ${hash}: ${task.title}` }, identity.token)
       }
     }
-    await api('POST', '/api/worker/complete', { taskId: task.id, output, error: code === 0 ? undefined : error }, identity.token)
+    void api(
+      'POST',
+      '/api/worker/events',
+      {
+        taskId: task.id,
+        type: 'task.usage',
+        message: `${usedModel}: ${totUsage.inputTokens + totUsage.outputTokens + totUsage.reasoningTokens} tokens, $${totUsage.cost.toFixed(4)}`,
+        data: totUsage,
+      },
+      identity.token,
+    )
+    await api('POST', '/api/worker/complete', { taskId: task.id, output, error: code === 0 ? undefined : error, usage: totUsage, model: usedModel }, identity.token)
   } catch (err) {
     await api('POST', '/api/worker/complete', { taskId: task.id, error: String(err) }, identity.token)
   } finally {

@@ -106,6 +106,7 @@ export interface CreateEmployeeInput {
   skills?: unknown[]
   config?: Record<string, unknown>
   nodeId?: string
+  monthlyBudgetUsd?: number
 }
 
 export async function createEmployee(input: CreateEmployeeInput) {
@@ -125,6 +126,7 @@ export async function createEmployee(input: CreateEmployeeInput) {
       ctid,
       ip,
       nodeId: node.id,
+      monthlyBudgetUsd: input.monthlyBudgetUsd ?? null,
     },
   })
   publishEvent({

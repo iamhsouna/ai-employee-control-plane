@@ -48,6 +48,10 @@ services:
       GITHUB_TOKEN: ${GITHUB_TOKEN:-}
       GITHUB_OWNER: ${GITHUB_OWNER:-}
       AUTO_PUSH: ${AUTO_PUSH:-1}
+      ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
+      MONTHLY_BUDGET_USD: ${MONTHLY_BUDGET_USD:-}
+      DAILY_BUDGET_USD: ${DAILY_BUDGET_USD:-}
+      BUDGET_ENFORCE: ${BUDGET_ENFORCE:-1}
     volumes:
       - /srv/workspaces:/srv/workspaces
       - /opt/aie/keys:/keys:ro

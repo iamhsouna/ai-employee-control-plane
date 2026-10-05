@@ -3,8 +3,10 @@ import { prisma } from './db.js'
 import { bearer, signAdmin, verifyAdmin } from './auth.js'
 import { config } from './config.js'
 import { createEmployee, destroyEmployee, pveClientFor, recycleEmployee } from './provisioner.js'
-import { createObjective, logEvent, pushProjectById, tick } from './orchestrator.js'
+import { createChat, createObjective, logEvent, pushProjectById, tick } from './orchestrator.js'
 import { ensureProject, gitLog, gitShow, listTree, readProjectFile } from './git.js'
+import { usageSummary } from './metering.js'
+import { getSettings, setSettings } from './settings.js'
 
 async function authAdmin(req: FastifyRequest, reply: FastifyReply) {
   if (!verifyAdmin(bearer(req.headers.authorization))) {
@@ -25,15 +27,16 @@ export async function adminRoutes(app: FastifyInstance) {
     secured.addHook('preHandler', authAdmin)
 
     secured.get('/api/overview', async () => {
-      const [employees, objectives, tasks, events, projects, nodes] = await Promise.all([
+      const [employees, objectives, tasks, events, projects, nodes, alerts] = await Promise.all([
         prisma.employee.findMany({ orderBy: { createdAt: 'asc' } }),
         prisma.objective.findMany({ orderBy: { createdAt: 'desc' }, take: 20, include: { tasks: true } }),
         prisma.task.findMany({ orderBy: { createdAt: 'desc' }, take: 200 }),
         prisma.event.findMany({ orderBy: { createdAt: 'desc' }, take: 50 }),
         prisma.project.findMany({ orderBy: { createdAt: 'asc' } }),
         prisma.node.findMany({ include: { _count: { select: { employees: true } } }, orderBy: { createdAt: 'asc' } }),
+        prisma.alert.findMany({ where: { acknowledged: false }, orderBy: { createdAt: 'desc' }, take: 30 }),
       ])
-      return { employees, objectives, tasks, events, projects, nodes }
+      return { employees, objectives, tasks, events, projects, nodes, alerts }
     })
 
     /* Nodes (infrastructure / scale-out) */
@@ -122,6 +125,7 @@ export async function adminRoutes(app: FastifyInstance) {
       for (const k of ['role', 'title', 'model', 'status']) if (k in body) data[k] = body[k]
       if ('skills' in body) data.skills = body.skills
       if ('config' in body) data.config = body.config
+      if ('monthlyBudgetUsd' in body) data.monthlyBudgetUsd = body.monthlyBudgetUsd == null ? null : Number(body.monthlyBudgetUsd)
       return prisma.employee.update({ where: { id }, data })
     })
 
@@ -264,6 +268,90 @@ export async function adminRoutes(app: FastifyInstance) {
         where: q.taskId ? { taskId: q.taskId } : {},
         orderBy: { createdAt: 'desc' },
         take: Math.min(Number(q.limit ?? 100), 500),
+      })
+    })
+
+    /* Usage & cost metering */
+    secured.get('/api/usage', async () => usageSummary())
+
+    /* Alerts */
+    secured.get('/api/alerts', async (req) => {
+      const q = req.query as { acknowledged?: string; limit?: string }
+      return prisma.alert.findMany({
+        where: q.acknowledged === 'false' ? { acknowledged: false } : q.acknowledged === 'true' ? { acknowledged: true } : {},
+        orderBy: { createdAt: 'desc' },
+        take: Math.min(Number(q.limit ?? 100), 300),
+      })
+    })
+    secured.post('/api/alerts/:id/ack', async (req) =>
+      prisma.alert.update({ where: { id: (req.params as any).id }, data: { acknowledged: true } }),
+    )
+    secured.post('/api/alerts/ack-all', async () => {
+      const r = await prisma.alert.updateMany({ where: { acknowledged: false }, data: { acknowledged: true } })
+      return { ok: true, count: r.count }
+    })
+    secured.delete('/api/alerts/:id', async (req) => {
+      await prisma.alert.delete({ where: { id: (req.params as any).id } })
+      return { ok: true }
+    })
+
+    /* Settings (budgets, alert webhook) */
+    secured.get('/api/settings', async () => getSettings())
+    secured.put('/api/settings', async (req) => setSettings((req.body ?? {}) as any))
+
+    /* Direct chat with an employee */
+    secured.get('/api/employees/:id/messages', async (req) =>
+      prisma.message.findMany({ where: { employeeId: (req.params as any).id }, orderBy: { createdAt: 'asc' }, take: 200 }),
+    )
+    secured.post('/api/employees/:id/chat', async (req, reply) => {
+      const body = (req.body ?? {}) as { text?: string }
+      if (!body.text) return reply.code(400).send({ error: 'text required' })
+      const task = await createChat((req.params as any).id, body.text)
+      return reply.code(201).send(task)
+    })
+
+    /* Task detail with its event log */
+    secured.get('/api/tasks/:id', async (req, reply) => {
+      const t = await prisma.task.findUnique({
+        where: { id: (req.params as any).id },
+        include: { events: { orderBy: { createdAt: 'asc' }, take: 500 }, assignee: true },
+      })
+      if (!t) return reply.code(404).send({ error: 'not found' })
+      return t
+    })
+
+    /* Per-employee performance stats */
+    secured.get('/api/stats', async () => {
+      const [employees, tasks, usage] = await Promise.all([
+        prisma.employee.findMany({ orderBy: { createdAt: 'asc' } }),
+        prisma.task.findMany({ where: { assigneeId: { not: null } } }),
+        prisma.usage.groupBy({
+          by: ['employeeId'],
+          _sum: { cost: true, inputTokens: true, outputTokens: true, reasoningTokens: true },
+        }),
+      ])
+      const umap = new Map(usage.map((u) => [u.employeeId, u._sum]))
+      return employees.map((e) => {
+        const et = tasks.filter((t) => t.assigneeId === e.id)
+        const done = et.filter((t) => t.state === 'done')
+        const failed = et.filter((t) => t.state === 'failed')
+        const durations = done
+          .filter((t) => t.startedAt && t.finishedAt)
+          .map((t) => (new Date(t.finishedAt!).getTime() - new Date(t.startedAt!).getTime()) / 1000)
+        const avg = durations.length ? durations.reduce((a, b) => a + b, 0) / durations.length : 0
+        const u = umap.get(e.id)
+        return {
+          employeeId: e.id,
+          name: e.name,
+          role: e.role,
+          model: e.model,
+          done: done.length,
+          failed: failed.length,
+          successRate: et.length ? done.length / et.length : 0,
+          avgSeconds: Math.round(avg),
+          cost: u?.cost ?? 0,
+          tokens: (u?.inputTokens ?? 0) + (u?.outputTokens ?? 0) + (u?.reasoningTokens ?? 0),
+        }
       })
     })
 

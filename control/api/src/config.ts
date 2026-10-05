@@ -11,6 +11,16 @@ export const config = {
     owner: process.env.GITHUB_OWNER ?? '',
     autoPush: process.env.AUTO_PUSH !== '0',
   },
+  alerts: {
+    webhookUrl: process.env.ALERT_WEBHOOK_URL ?? '',
+    intervalMs: Number(process.env.ALERT_INTERVAL_MS ?? 30000),
+    offlineAfterMs: Number(process.env.OFFLINE_AFTER_MS ?? 90_000),
+  },
+  budgets: {
+    monthlyUsd: process.env.MONTHLY_BUDGET_USD ? Number(process.env.MONTHLY_BUDGET_USD) : null,
+    dailyUsd: process.env.DAILY_BUDGET_USD ? Number(process.env.DAILY_BUDGET_USD) : null,
+    enforce: process.env.BUDGET_ENFORCE !== '0',
+  },
   worker: {
     cpu: Number(process.env.WORKER_CPU ?? 2),
     memory: Number(process.env.WORKER_MEMORY ?? 2048),

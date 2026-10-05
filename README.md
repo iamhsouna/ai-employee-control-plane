@@ -26,6 +26,10 @@ retries failures, and writes a final report.
 | **Projects**: git-backed repos with per-task commits, file browser, diff log | ✅ |
 | **Auto-push** finished projects to a private GitHub remote | ✅ |
 | **Multi-node**: node registry, per-node Proxmox clients, capacity placement | ✅ |
+| **Metering**: per-model/employee/project token & cost tracking (from OpenCode) | ✅ |
+| **Budgets** with enforcement (dispatch pauses when over budget) | ✅ |
+| **Alerts** engine + optional webhook + dashboard panel | ✅ |
+| **Direct chat** with any employee + per-employee performance stats | ✅ |
 
 ---
 
@@ -112,6 +116,30 @@ Two Proxmox-specific restrictions shaped the worker design:
   node and bind-mounted in (or delivered some other way). For geographically separate nodes,
   mount the same export at `/srv/aie-workspaces` on each node.
 
+### Metering, budgets & alerts
+
+Workers run OpenCode with `--format json`, so every task reports **real token usage and cost**
+(input/output/reasoning/cache) per model. `Usage` rows are stored per task/employee/project and
+aggregated for the dashboard (**Usage** tab): spend, tokens, requests, tokens by model/employee/
+project, a 30-day chart, and an employee performance table (success rate, avg duration, tokens).
+Chat requests are metered too.
+
+Budgets (org monthly/daily and per-employee monthly) are editable from the dashboard and stored
+in `Setting`. When a budget is exceeded an alert is raised; with **enforce** on, dispatch pauses
+(no new tasks are assigned) until it is lifted.
+
+The `Alert` engine evaluates every 30s and on key events: employee offline, node near capacity,
+budget exceeded, task/objective failures, and model/quota errors (deduped). Alerts show in the
+dashboard bell (with acknowledge / ack-all) and can be pushed to a webhook (Discord/Slack
+compatible) via `ALERT_WEBHOOK_URL`. Endpoints: `GET /api/usage`, `GET /api/stats`,
+`GET /api/alerts`, `POST /api/alerts/:id/ack`, `GET/PUT /api/settings`.
+
+### Direct chat & performance
+
+`POST /api/employees/:id/chat` runs a message as a `chat` task and stores the reply in the
+employee's thread (`GET /api/employees/:id/messages`). The employee drawer shows the conversation
+plus lifetime stats. Useful for quick questions, spot checks, or nudging an employee.
+
 ---
 
 ## Repository layout
@@ -165,6 +193,6 @@ Avoid `opencode/mimo-*` models — they return server errors.
 
 ## Roadmap
 
-- Cost/quota metering per employee + alerts; budget dashboard
 - OIDC/RBAC, audit log, per-task approval gates
 - GPU passthrough for future nodes; PBS backups of the control plane
+- Scheduled/recurring objectives (cron) and per-role project templates

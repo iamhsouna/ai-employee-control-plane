@@ -7,6 +7,7 @@ import { adminRoutes } from './routes.admin.js'
 import { workerRoutes } from './routes.worker.js'
 import { ensureNode } from './provisioner.js'
 import { tick } from './orchestrator.js'
+import { evaluateAlerts } from './alerts.js'
 
 const app = Fastify({ logger: { level: process.env.LOG_LEVEL ?? 'info' }, trustProxy: true })
 
@@ -33,6 +34,7 @@ app.get('/ws', { websocket: true }, (socket) => {
 
 await ensureNode()
 setInterval(() => void tick(), config.scheduler.intervalMs)
+setInterval(() => void evaluateAlerts(), config.alerts.intervalMs)
 
 await app.listen({ host: '0.0.0.0', port: config.port })
 app.log.info(`AI Employee Control Plane API listening on :${config.port}`)
