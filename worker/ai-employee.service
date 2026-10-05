@@ -1,0 +1,18 @@
+[Unit]
+Description=AI Employee Runtime (OpenCode worker)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=CONTROL_URL=http://10.10.0.10:4000
+Environment=OPENCODE_BIN=/usr/local/bin/opencode
+Environment=FALLBACK_MODELS=opencode/big-pickle,opencode/space-bunny-free,opencode/longcat-2.5-preview-free,opencode/fledge-alpha-free,opencode/nemotron-3.5-lightning-free,opencode/ling-3.1-flash-free
+ExecStart=/usr/bin/node /opt/ai-employee/runtime.mjs
+Restart=always
+RestartSec=5
+StandardOutput=append:/var/log/ai-employee.log
+StandardError=append:/var/log/ai-employee.log
+
+[Install]
+WantedBy=multi-user.target

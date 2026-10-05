@@ -1,0 +1,584 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { api, getToken, login, setToken } from './api'
+
+/* ---------------------------------- types --------------------------------- */
+interface Employee {
+  id: string
+  name: string
+  role: string
+  title?: string | null
+  status: string
+  ctid?: number | null
+  ip?: string | null
+  model: string
+  skills: any[]
+  metrics?: any
+  lastHeartbeat?: string | null
+  currentTaskId?: string | null
+  config?: any
+}
+interface Task {
+  id: string
+  objectiveId?: string | null
+  title: string
+  description: string
+  role?: string | null
+  kind: string
+  state: string
+  attempts: number
+  maxRetries: number
+  dependsOn: string[]
+  assigneeId?: string | null
+  output?: string | null
+  error?: string | null
+  createdAt: string
+  startedAt?: string | null
+  finishedAt?: string | null
+}
+interface Objective {
+  id: string
+  prompt: string
+  status: string
+  report?: string | null
+  error?: string | null
+  createdAt: string
+  tasks?: Task[]
+  projectId?: string | null
+}
+interface Ev {
+  type: string
+  message: string
+  employeeId?: string | null
+  taskId?: string | null
+  createdAt?: string
+  at?: string
+}
+
+const STATE_COLORS: Record<string, string> = {
+  online: 'text-emerald-400 border-emerald-400/40 bg-emerald-400/10',
+  busy: 'text-cyan-300 border-cyan-400/40 bg-cyan-400/10',
+  provisioning: 'text-amber-300 border-amber-400/40 bg-amber-400/10',
+  recycling: 'text-violet-300 border-violet-400/40 bg-violet-400/10',
+  error: 'text-rose-400 border-rose-400/40 bg-rose-400/10',
+  offline: 'text-slate-400 border-slate-400/40 bg-slate-400/10',
+}
+
+const TASK_COLORS: Record<string, string> = {
+  done: 'border-emerald-400/50 text-emerald-300 bg-emerald-400/10',
+  running: 'border-cyan-400/50 text-cyan-300 bg-cyan-400/10',
+  assigned: 'border-sky-400/50 text-sky-300 bg-sky-400/10',
+  pending: 'border-slate-500/50 text-slate-300 bg-slate-500/10',
+  failed: 'border-rose-400/50 text-rose-300 bg-rose-400/10',
+  blocked: 'border-amber-400/50 text-amber-300 bg-amber-400/10',
+}
+
+function Badge({ text, cls }: { text: string; cls: string }) {
+  return <span className={`rounded-md border px-2 py-0.5 text-[11px] font-mono uppercase tracking-wide ${cls}`}>{text}</span>
+}
+
+/* ---------------------------------- login --------------------------------- */
+function Login({ onDone }: { onDone: () => void }) {
+  const [pw, setPw] = useState('')
+  const [err, setErr] = useState('')
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    try {
+      const t = await login(pw)
+      setToken(t)
+      onDone()
+    } catch {
+      setErr('Invalid password')
+    }
+  }
+  return (
+    <div className="flex h-full items-center justify-center">
+      <form onSubmit={submit} className="card scanlines relative w-96 space-y-4 p-8 shadow-neon">
+        <div className="text-center">
+          <div className="text-2xl font-semibold tracking-tight text-neon">AI EMPLOYEE</div>
+          <div className="text-xs font-mono uppercase tracking-[0.35em] text-slate-400">control plane</div>
+        </div>
+        <input
+          type="password"
+          autoFocus
+          placeholder="admin password"
+          value={pw}
+          onChange={(e) => setPw(e.target.value)}
+          className="w-full rounded-lg border border-edge bg-ink px-3 py-2 text-sm outline-none focus:border-neon"
+        />
+        {err && <div className="text-xs text-rose-400">{err}</div>}
+        <button className="w-full rounded-lg border border-neon/50 bg-neon/10 py-2 text-sm font-medium text-neon hover:bg-neon/20">
+          Authenticate
+        </button>
+      </form>
+    </div>
+  )
+}
+
+/* --------------------------------- metrics -------------------------------- */
+function MetricBar({ label, pct, tone = 'neon' }: { label: string; pct: number; tone?: string }) {
+  const p = Math.max(0, Math.min(100, pct))
+  const color = tone === 'violet' ? 'bg-violet' : 'bg-neon'
+  return (
+    <div>
+      <div className="flex justify-between text-[10px] font-mono text-slate-400">
+        <span>{label}</span>
+        <span>{p.toFixed(0)}%</span>
+      </div>
+      <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-edge">
+        <div className={`h-full ${color}`} style={{ width: `${p}%` }} />
+      </div>
+    </div>
+  )
+}
+
+function EmployeeCard({ e, onRecycle, onDestroy, onOpen }: { e: Employee; onRecycle: () => void; onDestroy: () => void; onOpen: () => void }) {
+  const m = e.metrics || {}
+  const cpu = m.cpus ? Math.min(100, ((m.load1 || 0) / m.cpus) * 100) : 0
+  const mem = m.memPct || 0
+  const active = e.status === 'online' || e.status === 'busy'
+  return (
+    <div className="card scanlines relative p-4 transition hover:border-neon/40 hover:shadow-neon">
+      <div className="flex items-start justify-between">
+        <div>
+          <button onClick={onOpen} className="text-left">
+            <div className="font-semibold text-slate-100 hover:text-neon">{e.name}</div>
+            <div className="text-[11px] font-mono uppercase tracking-wide text-slate-400">{e.role}</div>
+          </button>
+        </div>
+        <div className="flex items-center gap-2">
+          {active && <span className="pulse h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_#34d399]" />}
+          <Badge text={e.status} cls={STATE_COLORS[e.status] || STATE_COLORS.offline} />
+        </div>
+      </div>
+
+      <div className="mt-3 grid grid-cols-2 gap-x-3 gap-y-1 text-[11px] font-mono text-slate-400">
+        <span>model</span>
+        <span className="truncate text-slate-300" title={e.model}>{e.model.replace('opencode/', '')}</span>
+        <span>addr</span>
+        <span className="text-slate-300">{e.ip}{e.ctid ? ` · ct${e.ctid}` : ''}</span>
+      </div>
+
+      <div className="mt-3 space-y-2">
+        <MetricBar label="CPU" pct={cpu} />
+        <MetricBar label="MEM" pct={mem} tone="violet" />
+      </div>
+
+      <div className="mt-3 flex items-center justify-between">
+        <div className="truncate text-[11px] text-slate-500">
+          {e.currentTaskId ? <span className="text-cyan-300">▶ executing task…</span> : <span>idle</span>}
+        </div>
+        <div className="flex gap-2">
+          <button onClick={onRecycle} title="Recycle (fresh container)" className="rounded border border-edge px-2 py-1 text-[11px] text-slate-300 hover:border-violet/50 hover:text-violet-300">↻</button>
+          <button onClick={onDestroy} title="Destroy" className="rounded border border-edge px-2 py-1 text-[11px] text-slate-300 hover:border-rose-400/50 hover:text-rose-300">✕</button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/* ------------------------------- task graph ------------------------------- */
+function TaskGraph({ tasks }: { tasks: Task[] }) {
+  const levels = useMemo(() => {
+    const byId = new Map(tasks.map((t) => [t.id, t]))
+    const depth = new Map<string, number>()
+    const calc = (t: Task, seen: Set<string>): number => {
+      if (depth.has(t.id)) return depth.get(t.id)!
+      if (seen.has(t.id)) return 0
+      seen.add(t.id)
+      let d = 0
+      for (const dep of t.dependsOn || []) {
+        const dt = byId.get(dep)
+        if (dt) d = Math.max(d, calc(dt, seen) + 1)
+      }
+      depth.set(t.id, d)
+      return d
+    }
+    tasks.forEach((t) => calc(t, new Set()))
+    const cols: Task[][] = []
+    for (const t of tasks) {
+      const d = depth.get(t.id) || 0
+      ;(cols[d] ||= []).push(t)
+    }
+    return cols
+  }, [tasks])
+
+  return (
+    <div className="flex gap-4 overflow-x-auto pb-2">
+      {levels.map((col, i) => (
+        <div key={i} className="min-w-[220px] flex-1 space-y-2">
+          <div className="text-[10px] font-mono uppercase tracking-widest text-slate-500">stage {i + 1}</div>
+          {col.map((t) => (
+            <div key={t.id} className={`rounded-lg border p-2 text-xs ${TASK_COLORS[t.state] || TASK_COLORS.pending}`}>
+              <div className="flex items-center justify-between gap-2">
+                <span className="truncate font-medium" title={t.title}>{t.title}</span>
+                <span className="shrink-0 font-mono text-[10px] uppercase">{t.kind}</span>
+              </div>
+              <div className="mt-1 flex items-center gap-2 text-[10px] opacity-80">
+                <span className="font-mono">{t.state}</span>
+                {t.role && <span>· {t.role}</span>}
+                {t.attempts > 0 && <span>· try {t.attempts}</span>}
+              </div>
+            </div>
+          ))}
+        </div>
+      ))}
+    </div>
+  )
+}
+
+/* ------------------------------ employee form ----------------------------- */
+function EmployeeForm({ onCreated }: { onCreated: () => void }) {
+  const [name, setName] = useState('')
+  const [role, setRole] = useState('developer')
+  const [model, setModel] = useState('opencode/big-pickle')
+  const [busy, setBusy] = useState(false)
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!name) return
+    setBusy(true)
+    try {
+      await api('/employees', { method: 'POST', body: JSON.stringify({ name, role, model }) })
+      setName('')
+      onCreated()
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <form onSubmit={submit} className="card flex flex-wrap items-end gap-3 p-4">
+      <div className="flex flex-col gap-1">
+        <label className="text-[10px] font-mono uppercase text-slate-500">name</label>
+        <input value={name} onChange={(e) => setName(e.target.value)} placeholder="dev-3" className="w-40 rounded border border-edge bg-ink px-2 py-1.5 text-sm outline-none focus:border-neon" />
+      </div>
+      <div className="flex flex-col gap-1">
+        <label className="text-[10px] font-mono uppercase text-slate-500">role</label>
+        <select value={role} onChange={(e) => setRole(e.target.value)} className="rounded border border-edge bg-ink px-2 py-1.5 text-sm outline-none focus:border-neon">
+          {['developer', 'reviewer', 'researcher', 'designer', 'devops', 'ceo', 'generalist'].map((r) => (
+            <option key={r}>{r}</option>
+          ))}
+        </select>
+      </div>
+      <div className="flex flex-col gap-1">
+        <label className="text-[10px] font-mono uppercase text-slate-500">model</label>
+        <select value={model} onChange={(e) => setModel(e.target.value)} className="rounded border border-edge bg-ink px-2 py-1.5 text-sm outline-none focus:border-neon">
+          {['opencode/big-pickle', 'opencode/space-bunny-free', 'opencode/longcat-2.5-preview-free', 'opencode/fledge-alpha-free', 'opencode/nemotron-3.5-lightning-free', 'opencode/ling-3.1-flash-free'].map((m) => (
+            <option key={m}>{m}</option>
+          ))}
+        </select>
+      </div>
+      <button disabled={busy} className="rounded-lg border border-neon/50 bg-neon/10 px-4 py-2 text-sm text-neon hover:bg-neon/20 disabled:opacity-40">
+        {busy ? 'Provisioning…' : '+ Provision employee'}
+      </button>
+    </form>
+  )
+}
+
+/* ---------------------------------- app ----------------------------------- */
+export default function App() {
+  const [authed, setAuthed] = useState(!!getToken())
+  const [tab, setTab] = useState<'command' | 'fleet' | 'activity'>('command')
+  const [employees, setEmployees] = useState<Employee[]>([])
+  const [objectives, setObjectives] = useState<Objective[]>([])
+  const [tasks, setTasks] = useState<Task[]>([])
+  const [events, setEvents] = useState<Ev[]>([])
+  const [live, setLive] = useState<Ev[]>([])
+  const [wsState, setWsState] = useState<'connecting' | 'open' | 'closed'>('connecting')
+  const [prompt, setPrompt] = useState('')
+  const [selected, setSelected] = useState<Objective | null>(null)
+  const [selectedEmp, setSelectedEmp] = useState<Employee | null>(null)
+  const [submitting, setSubmitting] = useState(false)
+  const boot = useRef(Date.now())
+
+  const refresh = useCallback(async () => {
+    try {
+      const o = await api('/overview')
+      setEmployees(o.employees || [])
+      setObjectives(o.objectives || [])
+      setTasks(o.tasks || [])
+      setEvents(o.events || [])
+    } catch {
+      /* ignore */
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!authed) return
+    refresh()
+    const iv = setInterval(refresh, 4000)
+    let ws: WebSocket | null = null
+    let retry: any
+    const connect = () => {
+      const proto = location.protocol === 'https:' ? 'wss' : 'ws'
+      ws = new WebSocket(`${proto}://${location.host}/ws`)
+      ws.onopen = () => setWsState('open')
+      ws.onclose = () => {
+        setWsState('closed')
+        retry = setTimeout(connect, 3000)
+      }
+      ws.onmessage = (m) => {
+        try {
+          const ev = JSON.parse(m.data) as Ev
+          setLive((prev) => [ev, ...prev].slice(0, 200))
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+    connect()
+    return () => {
+      clearInterval(iv)
+      clearTimeout(retry)
+      ws?.close()
+    }
+  }, [authed, refresh])
+
+  const stats = useMemo(() => {
+    const online = employees.filter((e) => e.status === 'online' || e.status === 'busy').length
+    const running = tasks.filter((t) => t.state === 'running' || t.state === 'assigned').length
+    const activeObj = objectives.filter((o) => o.status === 'running' || o.status === 'planning').length
+    return { online, running, activeObj, total: employees.length }
+  }, [employees, tasks, objectives])
+
+  const submitObjective = async () => {
+    if (!prompt.trim()) return
+    setSubmitting(true)
+    try {
+      const o = await api('/objectives', { method: 'POST', body: JSON.stringify({ prompt }) })
+      setPrompt('')
+      await refresh()
+      setSelected(await api(`/objectives/${o.id}`))
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const openObjective = async (id: string) => setSelected(await api(`/objectives/${id}`))
+
+  const recycle = async (id: string) => {
+    await api(`/employees/${id}/recycle`, { method: 'POST' })
+    refresh()
+  }
+  const destroy = async (id: string) => {
+    if (!confirm('Destroy this employee and its container?')) return
+    await api(`/employees/${id}`, { method: 'DELETE' })
+    refresh()
+  }
+
+  const openEmp = async (id: string) => setSelectedEmp(await api(`/employees/${id}`))
+
+  if (!authed) return <Login onDone={() => setAuthed(true)} />
+
+  return (
+    <div className="mx-auto flex min-h-full max-w-[1500px] flex-col px-6 py-5">
+      {/* header */}
+      <header className="mb-5 flex items-center justify-between">
+        <div className="flex items-center gap-3">
+          <div className="grid h-10 w-10 place-items-center rounded-lg border border-neon/40 bg-neon/10 text-neon shadow-neon">▲</div>
+          <div>
+            <div className="text-lg font-semibold tracking-tight">AI EMPLOYEE CONTROL PLANE</div>
+            <div className="text-[11px] font-mono uppercase tracking-[0.3em] text-slate-500">proxmox · opencode · orchestration</div>
+          </div>
+        </div>
+        <div className="flex items-center gap-4">
+          <div className="flex items-center gap-2 text-[11px] font-mono text-slate-400">
+            <span className={`h-2 w-2 rounded-full ${wsState === 'open' ? 'bg-emerald-400' : 'bg-rose-400'}`} />
+            {wsState === 'open' ? 'live' : wsState}
+          </div>
+          <button onClick={() => { setToken(''); location.reload() }} className="text-[11px] font-mono text-slate-500 hover:text-rose-300">sign out</button>
+        </div>
+      </header>
+
+      {/* stats */}
+      <div className="mb-5 grid grid-cols-2 gap-3 md:grid-cols-4">
+        {[
+          ['Employees online', `${stats.online}/${stats.total}`],
+          ['Active objectives', String(stats.activeObj)],
+          ['Tasks in flight', String(stats.running)],
+          ['Fleet events', String(events.length)],
+        ].map(([k, v]) => (
+          <div key={k} className="card p-4">
+            <div className="text-[10px] font-mono uppercase tracking-widest text-slate-500">{k}</div>
+            <div className="mt-1 text-2xl font-semibold text-neon">{v}</div>
+          </div>
+        ))}
+      </div>
+
+      {/* tabs */}
+      <div className="mb-4 flex gap-2">
+        {(['command', 'fleet', 'activity'] as const).map((t) => (
+          <button
+            key={t}
+            onClick={() => setTab(t)}
+            className={`rounded-lg border px-4 py-1.5 text-sm capitalize ${tab === t ? 'border-neon/50 bg-neon/10 text-neon' : 'border-edge text-slate-400 hover:text-slate-200'}`}
+          >
+            {t === 'command' ? 'Command center' : t}
+          </button>
+        ))}
+      </div>
+
+      {tab === 'command' && (
+        <div className="grid gap-5 lg:grid-cols-[1.4fr_1fr]">
+          <div className="space-y-5">
+            <div className="card scanlines relative p-5">
+              <div className="mb-2 text-[11px] font-mono uppercase tracking-widest text-slate-500">give the CEO an objective</div>
+              <div className="flex gap-3">
+                <input
+                  value={prompt}
+                  onChange={(e) => setPrompt(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && submitObjective()}
+                  placeholder="Build X…"
+                  className="flex-1 rounded-lg border border-edge bg-ink px-4 py-3 text-sm outline-none focus:border-neon"
+                />
+                <button disabled={submitting} onClick={submitObjective} className="rounded-lg border border-violet/50 bg-violet/10 px-5 text-sm text-violet-200 hover:bg-violet/20 disabled:opacity-40">
+                  {submitting ? 'Dispatching…' : 'Dispatch'}
+                </button>
+              </div>
+              <div className="mt-2 text-[11px] text-slate-500">The CEO plans a task graph, schedules employees, coordinates dependencies, retries, and reports back.</div>
+            </div>
+
+            <div className="card p-4">
+              <div className="mb-3 text-[11px] font-mono uppercase tracking-widest text-slate-500">objectives</div>
+              <div className="space-y-2">
+                {objectives.length === 0 && <div className="text-sm text-slate-500">No objectives yet.</div>}
+                {objectives.map((o) => {
+                  const done = (o.tasks || []).filter((t) => t.state === 'done').length
+                  const total = (o.tasks || []).length
+                  return (
+                    <button key={o.id} onClick={() => openObjective(o.id)} className="w-full rounded-lg border border-edge p-3 text-left hover:border-neon/40">
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="truncate text-sm text-slate-200">{o.prompt}</span>
+                        <Badge text={o.status} cls={STATE_COLORS[o.status] || STATE_COLORS.online} />
+                      </div>
+                      <div className="mt-2 h-1 overflow-hidden rounded-full bg-edge">
+                        <div className="h-full bg-neon" style={{ width: `${total ? (done / total) * 100 : 0}%` }} />
+                      </div>
+                      <div className="mt-1 text-[10px] font-mono text-slate-500">{done}/{total} tasks complete</div>
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          </div>
+
+          <div className="card flex max-h-[70vh] flex-col p-4">
+            <div className="mb-3 text-[11px] font-mono uppercase tracking-widest text-slate-500">live activity</div>
+            <div className="flex-1 space-y-1.5 overflow-y-auto pr-1 font-mono text-[11px]">
+              {[...live, ...events].slice(0, 120).map((e, i) => (
+                <div key={i} className="flex gap-2 border-b border-edge/40 pb-1">
+                  <span className="shrink-0 text-slate-600">{(e.createdAt || e.at || '').slice(11, 19)}</span>
+                  <span className="shrink-0 text-cyan-400/80">{e.type}</span>
+                  <span className="truncate text-slate-400">{e.message}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {tab === 'fleet' && (
+        <div className="space-y-5">
+          <EmployeeForm onCreated={refresh} />
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+            {employees.map((e) => (
+              <EmployeeCard key={e.id} e={e} onOpen={() => openEmp(e.id)} onRecycle={() => recycle(e.id)} onDestroy={() => destroy(e.id)} />
+            ))}
+          </div>
+        </div>
+      )}
+
+      {tab === 'activity' && (
+        <div className="card p-4">
+          <div className="mb-3 text-[11px] font-mono uppercase tracking-widest text-slate-500">fleet activity stream</div>
+          <div className="space-y-1.5 font-mono text-[12px]">
+            {[...live, ...events].slice(0, 300).map((e, i) => (
+              <div key={i} className="flex gap-3 border-b border-edge/40 pb-1">
+                <span className="shrink-0 text-slate-600">{(e.createdAt || e.at || '').replace('T', ' ').slice(0, 19)}</span>
+                <span className="shrink-0 text-violet-300/80">{e.type}</span>
+                <span className="text-slate-400">{e.message}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* objective drawer */}
+      {selected && (
+        <div className="fixed inset-0 z-50 flex justify-end bg-black/60" onClick={() => setSelected(null)}>
+          <div className="h-full w-full max-w-3xl overflow-y-auto border-l border-edge bg-ink p-6" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-start justify-between">
+              <div>
+                <div className="text-[11px] font-mono uppercase tracking-widest text-slate-500">objective</div>
+                <div className="mt-1 max-w-xl text-lg text-slate-100">{selected.prompt}</div>
+              </div>
+              <div className="flex items-center gap-3">
+                <Badge text={selected.status} cls={STATE_COLORS[selected.status] || STATE_COLORS.online} />
+                <button onClick={() => setSelected(null)} className="text-slate-500 hover:text-slate-200">✕</button>
+              </div>
+            </div>
+
+            <div className="mt-6">
+              <div className="mb-3 text-[11px] font-mono uppercase tracking-widest text-slate-500">task graph</div>
+              <TaskGraph tasks={selected.tasks || []} />
+            </div>
+
+            <div className="mt-6 space-y-2">
+              <div className="text-[11px] font-mono uppercase tracking-widest text-slate-500">tasks</div>
+              {(selected.tasks || []).map((t) => (
+                <div key={t.id} className="rounded-lg border border-edge p-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-sm text-slate-200">{t.title}</span>
+                    <Badge text={t.state} cls={TASK_COLORS[t.state] || TASK_COLORS.pending} />
+                  </div>
+                  <div className="mt-1 text-[10px] font-mono text-slate-500">
+                    {t.kind} · role={t.role} · attempts={t.attempts}/{t.maxRetries + 1}
+                    {t.error ? ` · error: ${t.error.slice(0, 80)}` : ''}
+                  </div>
+                  {t.output && <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap rounded bg-black/40 p-2 text-[11px] text-slate-400">{t.output.slice(0, 2000)}</pre>}
+                </div>
+              ))}
+            </div>
+
+            {selected.report && (
+              <div className="mt-6">
+                <div className="mb-3 text-[11px] font-mono uppercase tracking-widest text-emerald-400">final report</div>
+                <pre className="max-h-[40vh] overflow-auto whitespace-pre-wrap rounded-lg border border-emerald-400/20 bg-emerald-400/5 p-4 text-[12px] text-slate-200">{selected.report}</pre>
+              </div>
+            )}
+            {selected.error && (
+              <div className="mt-6 rounded-lg border border-rose-400/30 bg-rose-400/5 p-4 text-[12px] text-rose-300">{selected.error}</div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* employee drawer */}
+      {selectedEmp && (
+        <div className="fixed inset-0 z-50 flex justify-end bg-black/60" onClick={() => setSelectedEmp(null)}>
+          <div className="h-full w-full max-w-xl overflow-y-auto border-l border-edge bg-ink p-6" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between">
+              <div>
+                <div className="text-xl font-semibold text-slate-100">{selectedEmp.name}</div>
+                <div className="text-[11px] font-mono uppercase tracking-widest text-slate-500">{selectedEmp.role} · {selectedEmp.model}</div>
+              </div>
+              <button onClick={() => setSelectedEmp(null)} className="text-slate-500 hover:text-slate-200">✕</button>
+            </div>
+            <div className="mt-4 grid grid-cols-2 gap-3 text-[12px] font-mono text-slate-400">
+              <div className="card p-3"><div className="text-slate-500">status</div><div className="text-slate-200">{selectedEmp.status}</div></div>
+              <div className="card p-3"><div className="text-slate-500">container</div><div className="text-slate-200">ct{selectedEmp.ctid}</div></div>
+              <div className="card p-3"><div className="text-slate-500">address</div><div className="text-slate-200">{selectedEmp.ip}</div></div>
+              <div className="card p-3"><div className="text-slate-500">last heartbeat</div><div className="text-slate-200">{(selectedEmp.lastHeartbeat || '').slice(11, 19)}</div></div>
+            </div>
+            <div className="mt-6 text-[11px] font-mono uppercase tracking-widest text-slate-500">recent tasks</div>
+            <div className="mt-2 space-y-2">
+              {(selectedEmp as any).tasks?.map((t: Task) => (
+                <div key={t.id} className="rounded-lg border border-edge p-2 text-[12px]">
+                  <div className="flex items-center justify-between"><span className="text-slate-300">{t.title}</span><Badge text={t.state} cls={TASK_COLORS[t.state] || TASK_COLORS.pending} /></div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}

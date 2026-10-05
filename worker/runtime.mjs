@@ -1,0 +1,240 @@
+#!/usr/bin/env node
+/*
+ * AI Employee Runtime
+ * -------------------
+ * Lives inside every worker LXC. It:
+ *   1. Enrolls with the control plane (identifying itself by container IP).
+ *   2. Heartbeats status + local resource metrics.
+ *   3. Pulls assigned tasks and executes them via the OpenCode CLI.
+ *   4. Streams task output back to the control plane as events.
+ *
+ * Only Node built-ins are used so the golden image stays tiny.
+ */
+import os from 'node:os'
+import fs from 'node:fs'
+import path from 'node:path'
+import http from 'node:http'
+import { spawn } from 'node:child_process'
+
+const CONTROL_URL = process.env.CONTROL_URL || 'http://10.10.0.10:4000'
+const IDENTITY_FILE = process.env.IDENTITY_FILE || '/etc/ai-employee/identity.json'
+const WORKSPACE_ROOT = process.env.WORKSPACE_ROOT || '/workspace'
+const OPENCODE_BIN = process.env.OPENCODE_BIN || 'opencode'
+const POLL_MS = Number(process.env.POLL_MS || 2500)
+const HEARTBEAT_MS = Number(process.env.HEARTBEAT_MS || 10000)
+const TASK_EXEC_TIMEOUT_MS = Number(process.env.TASK_EXEC_TIMEOUT_MS || 900000)
+const FALLBACK_MODELS = (
+  process.env.FALLBACK_MODELS ||
+  'opencode/big-pickle,opencode/space-bunny-free,opencode/longcat-2.5-preview-free,opencode/fledge-alpha-free,opencode/nemotron-3.5-lightning-free,opencode/ling-3.1-flash-free'
+)
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean)
+
+const log = (...a) => console.log(new Date().toISOString(), ...a)
+
+function hostIp() {
+  const ifaces = os.networkInterfaces()
+  for (const name of Object.keys(ifaces)) {
+    for (const addr of ifaces[name] || []) {
+      if (addr.family === 'IPv4' && !addr.internal) return addr.address
+    }
+  }
+  return '127.0.0.1'
+}
+
+let identity = null
+let busy = false
+let currentTaskId = null
+
+function loadIdentity() {
+  try {
+    return JSON.parse(fs.readFileSync(IDENTITY_FILE, 'utf8'))
+  } catch {
+    return null
+  }
+}
+
+function saveIdentity(obj) {
+  fs.mkdirSync(path.dirname(IDENTITY_FILE), { recursive: true })
+  fs.writeFileSync(IDENTITY_FILE, JSON.stringify(obj, null, 2))
+}
+
+async function api(method, path, body, token) {
+  const res = await fetch(`${CONTROL_URL}${path}`, {
+    method,
+    headers: {
+      ...(body ? { 'content-type': 'application/json' } : {}),
+      ...(token ? { 'x-worker-token': token } : {}),
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  })
+  const text = await res.text()
+  let json = null
+  try {
+    json = text ? JSON.parse(text) : null
+  } catch {
+    /* non-json */
+  }
+  return { status: res.status, json, text }
+}
+
+async function enroll() {
+  const payload = { ip: hostIp(), hostname: os.hostname() }
+  log('enrolling as', payload)
+  const { status, json } = await api('POST', '/api/worker/enroll', payload)
+  if (status !== 200 || !json) throw new Error(`enroll failed: ${status} ${JSON.stringify(json)}`)
+  identity = json
+  saveIdentity(identity)
+  log(`enrolled: ${identity.name} (${identity.role}) model=${identity.model}`)
+  return identity
+}
+
+function metrics() {
+  const [load1] = os.loadavg()
+  const memTotal = os.totalmem()
+  const memUsed = memTotal - os.freemem()
+  return {
+    hostname: os.hostname(),
+    ip: hostIp(),
+    cpus: os.cpus().length,
+    load1: Number(load1.toFixed(2)),
+    memTotal,
+    memUsed,
+    memPct: Number(((memUsed / memTotal) * 100).toFixed(1)),
+    uptime: Math.round(os.uptime()),
+    busy,
+    currentTaskId,
+  }
+}
+
+async function heartbeat() {
+  try {
+    await api('POST', '/api/worker/heartbeat', { status: busy ? 'busy' : 'online', metrics: metrics() }, identity.token)
+  } catch (err) {
+    log('heartbeat error', String(err))
+  }
+}
+
+function runOpenCode(prompt, workspace, model) {
+  return new Promise((resolve) => {
+    // --auto auto-approves tool permissions so the agent never blocks on a
+    // prompt (there is no TTY inside the worker).
+    const child = spawn(OPENCODE_BIN, ['run', '--auto', '--model', model, prompt], {
+      cwd: workspace,
+      env: { ...process.env, CI: '1' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    let out = ''
+    let settled = false
+    const finish = (result) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve(result)
+    }
+    const timer = setTimeout(() => {
+      try {
+        child.kill('SIGKILL')
+      } catch {
+        /* ignore */
+      }
+      finish({ code: -1, output: out, error: `task execution timed out after ${TASK_EXEC_TIMEOUT_MS}ms` })
+    }, TASK_EXEC_TIMEOUT_MS)
+    const onData = (buf) => {
+      const text = buf.toString()
+      out += text
+      for (const line of text.split('\n')) {
+        const t = line.trim()
+        if (t) void api('POST', '/api/worker/events', { taskId: currentTaskId, type: 'worker.log', message: t }, identity.token)
+      }
+    }
+    child.stdout.on('data', onData)
+    child.stderr.on('data', onData)
+    child.on('error', (err) => finish({ code: -1, output: out, error: String(err) }))
+    child.on('close', (code) => finish({ code: code ?? -1, output: out, error: code === 0 ? undefined : `opencode exited ${code}` }))
+  })
+}
+
+async function executeTask(task) {
+  currentTaskId = task.id
+  busy = true
+  log(`▶ task ${task.id}: ${task.title}`)
+  const projectName = (task.project?.name || 'scratch').replace(/[^a-zA-Z0-9_-]/g, '-')
+  const workspace = path.join(WORKSPACE_ROOT, projectName)
+  fs.mkdirSync(workspace, { recursive: true })
+  if (!fs.existsSync(path.join(workspace, '.git'))) {
+    spawn('git', ['init', '-q'], { cwd: workspace })
+  }
+  try {
+    const models = [identity.model, ...FALLBACK_MODELS].filter((m, i, a) => a.indexOf(m) === i)
+    let code = -1
+    let output = ''
+    let error
+    for (const model of models) {
+      log(`running with model ${model}`)
+      const r = await runOpenCode(task.description, workspace, model)
+      code = r.code
+      output = r.output
+      error = r.error
+      if (code === 0) break
+      log(`model ${model} failed (${error}); trying fallback`)
+      void api('POST', '/api/worker/events', { taskId: task.id, type: 'worker.warn', message: `model ${model} failed: ${error}` }, identity.token)
+    }
+    log(`✔ task ${task.id} finished (code ${code})`)
+    await api('POST', '/api/worker/complete', { taskId: task.id, output, error: code === 0 ? undefined : error }, identity.token)
+  } catch (err) {
+    await api('POST', '/api/worker/complete', { taskId: task.id, error: String(err) }, identity.token)
+  } finally {
+    busy = false
+    currentTaskId = null
+  }
+}
+
+async function pollLoop() {
+  for (;;) {
+    try {
+      if (!busy) {
+        const { status, json } = await api('GET', '/api/worker/pull', undefined, identity.token)
+        if (status === 200 && json?.task) {
+          await executeTask(json.task)
+        }
+      }
+    } catch (err) {
+      log('poll error', String(err))
+    }
+    await new Promise((r) => setTimeout(r, POLL_MS))
+  }
+}
+
+async function main() {
+  identity = loadIdentity()
+  // Re-enroll on every boot so the control plane can re-issue a token if needed.
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await enroll()
+      break
+    } catch (err) {
+      log(`enroll attempt ${attempt} failed: ${String(err)}; retrying in 5s`)
+      await new Promise((r) => setTimeout(r, 5000))
+    }
+  }
+
+  // tiny health endpoint for debugging
+  http
+    .createServer((req, res) => {
+      res.setHeader('content-type', 'application/json')
+      res.end(JSON.stringify({ identity: { name: identity.name, role: identity.role, model: identity.model }, ...metrics() }))
+    })
+    .listen(7077, '0.0.0.0')
+
+  setInterval(heartbeat, HEARTBEAT_MS)
+  void heartbeat()
+  void pollLoop()
+  log('runtime started')
+}
+
+main().catch((err) => {
+  console.error('fatal', err)
+  process.exit(1)
+})
