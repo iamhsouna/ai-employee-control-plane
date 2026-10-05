@@ -23,6 +23,7 @@ retries failures, and writes a final report.
 | CEO "Build X" objective → DAG → parallel execution → report | ✅ |
 | Retries, timeouts, **model fallback** | ✅ |
 | Shared project workspace across all employees | ✅ |
+| **Projects**: git-backed repos with per-task commits, file browser, diff log | ✅ |
 | Scale-out to multiple Proxmox nodes | ⏳ designed, not wired |
 
 ---
@@ -75,6 +76,15 @@ Admin password lives in `control/.env` (`ADMIN_PASSWORD`). Change it there and r
 4. Scheduler assigns ready tasks by role/availability; respects `dependsOn`.
 5. Failures retry up to `maxRetries`, then fail the objective. Timeouts are recovered.
 6. When all work tasks are done, the CEO runs the report task → objective `done` + report.
+
+### Projects & deliverables
+
+A **project** is a git repository in the shared workspace (`/srv/aie-workspaces`, bind-mounted
+into the control plane at `/srv/workspaces` and into every worker at `/workspace`). Creating a
+project initializes the repo with an initial commit. Every completed task is committed by the
+worker that ran it (`work: <task title>`), so the fleet's output accumulates in one reviewable
+history. The dashboard **Projects** tab lets you browse the file tree, read any file, and inspect
+per-commit diffs. Endpoints: `GET /api/projects/:id/{tree,file,log,diff}`.
 
 ---
 
@@ -130,7 +140,7 @@ Avoid `opencode/mimo-*` models — they return server errors.
 ## Roadmap
 
 - Multi-node registry + scheduler placement across Proxmox nodes
-- Git-backed project workspaces (commit/push per task) instead of a shared bind mount
+- Push project repos to a remote (GitHub/Gitea) automatically on objective completion
 - Cost/quota metering per employee + alerts; budget dashboard
 - OIDC/RBAC, audit log, per-task approval gates
 - GPU passthrough for future nodes; PBS backups of the control plane

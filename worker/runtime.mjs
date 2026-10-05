@@ -156,6 +156,50 @@ function runOpenCode(prompt, workspace, model) {
   })
 }
 
+function runCmd(cmd, args, cwd) {
+  return new Promise((resolve) => {
+    const c = spawn(cmd, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] })
+    let out = ''
+    c.stdout.on('data', (d) => (out += d))
+    c.stderr.on('data', (d) => (out += d))
+    c.on('error', (e) => resolve({ code: -1, out: String(e) }))
+    c.on('close', (code) => resolve({ code, out }))
+  })
+}
+
+async function ensureGit(workspace) {
+  if (!fs.existsSync(path.join(workspace, '.git'))) await runCmd('git', ['init', '-q', '-b', 'main'], workspace)
+  await runCmd('git', ['config', 'user.email', 'agents@aie.local'], workspace)
+  await runCmd('git', ['config', 'user.name', 'AI Employee'], workspace)
+  const gi = path.join(workspace, '.gitignore')
+  if (!fs.existsSync(gi)) {
+    fs.writeFileSync(
+      gi,
+      ['__pycache__/', '*.pyc', '.pytest_cache/', '*.egg-info/', 'node_modules/', 'dist/', 'build/', '.venv/', 'venv/', '*.log', '.DS_Store', ''].join('\n'),
+    )
+  }
+}
+
+/** Commit the shared project workspace after a task. Retries on index.lock races. */
+async function commitWork(workspace, message) {
+  for (let i = 0; i < 4; i++) {
+    await runCmd('git', ['add', '-A'], workspace)
+    const st = await runCmd('git', ['status', '--porcelain'], workspace)
+    if (!st.out.trim()) return null
+    const c = await runCmd('git', ['commit', '-qm', message], workspace)
+    if (c.code === 0) {
+      const h = await runCmd('git', ['rev-parse', '--short', 'HEAD'], workspace)
+      return h.out.trim()
+    }
+    if (/index\.lock|another git process/i.test(c.out)) {
+      await new Promise((r) => setTimeout(r, 1500))
+      continue
+    }
+    return null
+  }
+  return null
+}
+
 async function executeTask(task) {
   currentTaskId = task.id
   busy = true
@@ -163,9 +207,7 @@ async function executeTask(task) {
   const projectName = (task.project?.name || 'scratch').replace(/[^a-zA-Z0-9_-]/g, '-')
   const workspace = path.join(WORKSPACE_ROOT, projectName)
   fs.mkdirSync(workspace, { recursive: true })
-  if (!fs.existsSync(path.join(workspace, '.git'))) {
-    spawn('git', ['init', '-q'], { cwd: workspace })
-  }
+  await ensureGit(workspace)
   try {
     const models = [identity.model, ...FALLBACK_MODELS].filter((m, i, a) => a.indexOf(m) === i)
     let code = -1
@@ -182,6 +224,12 @@ async function executeTask(task) {
       void api('POST', '/api/worker/events', { taskId: task.id, type: 'worker.warn', message: `model ${model} failed: ${error}` }, identity.token)
     }
     log(`✔ task ${task.id} finished (code ${code})`)
+    if (code === 0) {
+      const hash = await commitWork(workspace, `${task.kind}: ${task.title}`)
+      if (hash) {
+        void api('POST', '/api/worker/events', { taskId: task.id, type: 'task.commit', message: `committed ${hash}: ${task.title}` }, identity.token)
+      }
+    }
     await api('POST', '/api/worker/complete', { taskId: task.id, output, error: code === 0 ? undefined : error }, identity.token)
   } catch (err) {
     await api('POST', '/api/worker/complete', { taskId: task.id, error: String(err) }, identity.token)

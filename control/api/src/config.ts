@@ -5,6 +5,7 @@ export const config = {
   adminPassword: process.env.ADMIN_PASSWORD ?? 'changeme',
   jwtSecret: process.env.JWT_SECRET ?? 'dev-secret-change-me',
   controlUrl: process.env.CONTROL_URL ?? 'http://10.10.0.10:4000',
+  workspaceDir: process.env.WORKSPACE_DIR ?? '/srv/workspaces',
   worker: {
     cpu: Number(process.env.WORKER_CPU ?? 2),
     memory: Number(process.env.WORKER_MEMORY ?? 2048),

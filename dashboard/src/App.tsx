@@ -53,6 +53,24 @@ interface Ev {
   createdAt?: string
   at?: string
 }
+interface Project {
+  id: string
+  name: string
+  description?: string | null
+  createdAt: string
+}
+interface TreeNode {
+  name: string
+  path: string
+  type: 'file' | 'dir'
+  size: number
+}
+interface Commit {
+  hash: string
+  author: string
+  date: string
+  subject: string
+}
 
 const STATE_COLORS: Record<string, string> = {
   online: 'text-emerald-400 border-emerald-400/40 bg-emerald-400/10',
@@ -273,14 +291,48 @@ function EmployeeForm({ onCreated }: { onCreated: () => void }) {
   )
 }
 
+/* ------------------------------ project form ------------------------------ */
+function ProjectForm({ onCreate }: { onCreate: (name: string, description: string) => void }) {
+  const [name, setName] = useState('')
+  const [desc, setDesc] = useState('')
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault()
+        if (!name) return
+        onCreate(name, desc)
+        setName('')
+        setDesc('')
+      }}
+      className="card flex flex-wrap items-end gap-3 p-4"
+    >
+      <div className="flex flex-col gap-1">
+        <label className="text-[10px] font-mono uppercase text-slate-500">project name</label>
+        <input value={name} onChange={(e) => setName(e.target.value)} placeholder="wordcount" className="w-48 rounded border border-edge bg-ink px-2 py-1.5 text-sm outline-none focus:border-neon" />
+      </div>
+      <div className="flex flex-1 flex-col gap-1">
+        <label className="text-[10px] font-mono uppercase text-slate-500">description</label>
+        <input value={desc} onChange={(e) => setDesc(e.target.value)} placeholder="what the fleet should build" className="w-full rounded border border-edge bg-ink px-2 py-1.5 text-sm outline-none focus:border-neon" />
+      </div>
+      <button className="rounded-lg border border-violet/50 bg-violet/10 px-4 py-2 text-sm text-violet-200 hover:bg-violet/20">+ Create project</button>
+    </form>
+  )
+}
+
 /* ---------------------------------- app ----------------------------------- */
 export default function App() {
   const [authed, setAuthed] = useState(!!getToken())
-  const [tab, setTab] = useState<'command' | 'fleet' | 'activity'>('command')
+  const [tab, setTab] = useState<'command' | 'fleet' | 'projects' | 'activity'>('command')
   const [employees, setEmployees] = useState<Employee[]>([])
   const [objectives, setObjectives] = useState<Objective[]>([])
   const [tasks, setTasks] = useState<Task[]>([])
   const [events, setEvents] = useState<Ev[]>([])
+  const [projects, setProjects] = useState<Project[]>([])
+  const [proj, setProj] = useState<Project | null>(null)
+  const [tree, setTree] = useState<TreeNode[]>([])
+  const [commits, setCommits] = useState<Commit[]>([])
+  const [file, setFile] = useState<{ path: string; content: string; truncated: boolean } | null>(null)
+  const [diff, setDiff] = useState('')
   const [live, setLive] = useState<Ev[]>([])
   const [wsState, setWsState] = useState<'connecting' | 'open' | 'closed'>('connecting')
   const [prompt, setPrompt] = useState('')
@@ -296,6 +348,7 @@ export default function App() {
       setObjectives(o.objectives || [])
       setTasks(o.tasks || [])
       setEvents(o.events || [])
+      setProjects(o.projects || [])
     } catch {
       /* ignore */
     }
@@ -366,6 +419,30 @@ export default function App() {
 
   const openEmp = async (id: string) => setSelectedEmp(await api(`/employees/${id}`))
 
+  const openProject = async (id: string) => {
+    const p = await api(`/projects/${id}`)
+    setProj(p)
+    setFile(null)
+    setDiff('')
+    const [t, l] = await Promise.all([api(`/projects/${id}/tree`), api(`/projects/${id}/log`)])
+    setTree(t.nodes || [])
+    setCommits(l || [])
+  }
+  const openFile = async (path: string) => {
+    if (!proj) return
+    setDiff('')
+    setFile(await api(`/projects/${proj.id}/file?path=${encodeURIComponent(path)}`))
+  }
+  const showDiff = async (hash: string) => {
+    if (!proj) return
+    setFile(null)
+    setDiff((await api(`/projects/${proj.id}/diff?hash=${hash}`)).diff)
+  }
+  const createProject = async (name: string, description: string) => {
+    await api('/projects', { method: 'POST', body: JSON.stringify({ name, description }) })
+    await refresh()
+  }
+
   if (!authed) return <Login onDone={() => setAuthed(true)} />
 
   return (
@@ -405,7 +482,7 @@ export default function App() {
 
       {/* tabs */}
       <div className="mb-4 flex gap-2">
-        {(['command', 'fleet', 'activity'] as const).map((t) => (
+        {(['command', 'fleet', 'projects', 'activity'] as const).map((t) => (
           <button
             key={t}
             onClick={() => setTab(t)}
@@ -482,6 +559,30 @@ export default function App() {
             {employees.map((e) => (
               <EmployeeCard key={e.id} e={e} onOpen={() => openEmp(e.id)} onRecycle={() => recycle(e.id)} onDestroy={() => destroy(e.id)} />
             ))}
+          </div>
+        </div>
+      )}
+
+      {tab === 'projects' && (
+        <div className="space-y-5">
+          <ProjectForm onCreate={createProject} />
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {projects.map((p) => {
+              const projObjs = objectives.filter((o) => o.projectId === p.id)
+              return (
+                <button key={p.id} onClick={() => openProject(p.id)} className="card scanlines relative p-4 text-left hover:border-neon/40 hover:shadow-neon">
+                  <div className="font-semibold text-slate-100">{p.name}</div>
+                  <div className="mt-0.5 text-[11px] text-slate-500">{p.description || 'no description'}</div>
+                  <div className="mt-3 flex gap-4 text-[10px] font-mono text-slate-500">
+                    <span>{projObjs.length} objectives</span>
+                    <span>{projObjs.reduce((n, o) => n + (o.tasks || []).length, 0)} tasks</span>
+                  </div>
+                </button>
+              )
+            })}
+            {projects.length === 0 && (
+              <div className="card p-6 text-sm text-slate-500">No projects yet. Create one so every employee shares one git-backed repository.</div>
+            )}
           </div>
         </div>
       )}
@@ -575,6 +676,70 @@ export default function App() {
                   <div className="flex items-center justify-between"><span className="text-slate-300">{t.title}</span><Badge text={t.state} cls={TASK_COLORS[t.state] || TASK_COLORS.pending} /></div>
                 </div>
               ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* project drawer */}
+      {proj && (
+        <div className="fixed inset-0 z-50 flex justify-end bg-black/60" onClick={() => setProj(null)}>
+          <div className="h-full w-full max-w-4xl overflow-y-auto border-l border-edge bg-ink p-6" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between">
+              <div>
+                <div className="text-xl font-semibold text-slate-100">{proj.name}</div>
+                <div className="text-[11px] font-mono uppercase tracking-widest text-slate-500">git-backed deliverable</div>
+              </div>
+              <button onClick={() => setProj(null)} className="text-slate-500 hover:text-slate-200">✕</button>
+            </div>
+            <div className="mt-5 grid gap-4 md:grid-cols-[260px_1fr]">
+              <div className="card max-h-[60vh] overflow-y-auto p-3">
+                <div className="mb-2 text-[10px] font-mono uppercase tracking-widest text-slate-500">files</div>
+                {tree.map((n) => (
+                  <button
+                    key={n.path}
+                    onClick={() => n.type === 'file' && openFile(n.path)}
+                    className={`block w-full truncate rounded px-2 py-0.5 text-left font-mono text-[11px] ${n.type === 'dir' ? 'text-slate-500' : 'text-slate-300 hover:bg-edge/60 hover:text-neon'}`}
+                    style={{ paddingLeft: `${(n.path.split('/').length - 1) * 12 + 8}px` }}
+                  >
+                    {n.type === 'dir' ? '▸ ' : ''}
+                    {n.name}
+                    {n.type === 'file' && <span className="ml-2 text-slate-600">{n.size}b</span>}
+                  </button>
+                ))}
+                {tree.length === 0 && <div className="text-[11px] text-slate-600">empty repository</div>}
+              </div>
+              <div className="min-w-0">
+                {file ? (
+                  <div className="card p-3">
+                    <div className="mb-1 font-mono text-[11px] text-neon">
+                      {file.path}
+                      {file.truncated ? ' (truncated)' : ''}
+                    </div>
+                    <pre className="max-h-[55vh] overflow-auto whitespace-pre-wrap text-[11px] text-slate-300">{file.content}</pre>
+                  </div>
+                ) : diff ? (
+                  <div className="card p-3">
+                    <div className="mb-1 font-mono text-[11px] text-violet-300">commit diff</div>
+                    <pre className="max-h-[55vh] overflow-auto whitespace-pre-wrap text-[11px] text-slate-300">{diff}</pre>
+                  </div>
+                ) : (
+                  <div className="card grid h-full place-items-center p-6 text-[12px] text-slate-600">select a file or commit</div>
+                )}
+              </div>
+            </div>
+            <div className="mt-5">
+              <div className="mb-2 text-[10px] font-mono uppercase tracking-widest text-slate-500">git history</div>
+              <div className="space-y-1">
+                {commits.map((c) => (
+                  <button key={c.hash} onClick={() => showDiff(c.hash)} className="flex w-full items-center gap-3 rounded border border-edge/50 px-3 py-1.5 text-left font-mono text-[11px] hover:border-violet/40">
+                    <span className="text-violet-300">{c.hash.slice(0, 7)}</span>
+                    <span className="truncate text-slate-300">{c.subject}</span>
+                    <span className="ml-auto shrink-0 text-slate-600">{c.date.slice(0, 10)}</span>
+                  </button>
+                ))}
+                {commits.length === 0 && <div className="text-[11px] text-slate-600">no commits yet</div>}
+              </div>
             </div>
           </div>
         </div>

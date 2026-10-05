@@ -4,6 +4,7 @@ import { bearer, signAdmin, verifyAdmin } from './auth.js'
 import { config } from './config.js'
 import { createEmployee, destroyEmployee, recycleEmployee } from './provisioner.js'
 import { createObjective, logEvent, tick } from './orchestrator.js'
+import { ensureProject, gitLog, gitShow, listTree, readProjectFile } from './git.js'
 
 async function authAdmin(req: FastifyRequest, reply: FastifyReply) {
   if (!verifyAdmin(bearer(req.headers.authorization))) {
@@ -24,13 +25,14 @@ export async function adminRoutes(app: FastifyInstance) {
     secured.addHook('preHandler', authAdmin)
 
     secured.get('/api/overview', async () => {
-      const [employees, objectives, tasks, events] = await Promise.all([
+      const [employees, objectives, tasks, events, projects] = await Promise.all([
         prisma.employee.findMany({ orderBy: { createdAt: 'asc' } }),
-        prisma.objective.findMany({ orderBy: { createdAt: 'desc' }, take: 20 }),
+        prisma.objective.findMany({ orderBy: { createdAt: 'desc' }, take: 20, include: { tasks: true } }),
         prisma.task.findMany({ orderBy: { createdAt: 'desc' }, take: 200 }),
         prisma.event.findMany({ orderBy: { createdAt: 'desc' }, take: 50 }),
+        prisma.project.findMany({ orderBy: { createdAt: 'asc' } }),
       ])
-      return { employees, objectives, tasks, events }
+      return { employees, objectives, tasks, events, projects }
     })
 
     /* Employees */
@@ -84,11 +86,60 @@ export async function adminRoutes(app: FastifyInstance) {
     secured.post('/api/projects', async (req, reply) => {
       const body = (req.body ?? {}) as any
       if (!body.name) return reply.code(400).send({ error: 'name required' })
-      return prisma.project.upsert({
+      const project = await prisma.project.upsert({
         where: { name: body.name },
         update: { description: body.description, repoUrl: body.repoUrl },
         create: { name: body.name, description: body.description, repoUrl: body.repoUrl },
       })
+      await ensureProject(project.name)
+      await logEvent('project.created', `Project "${project.name}" ready`, {})
+      return project
+    })
+
+    async function projectById(id: string) {
+      return prisma.project.findUnique({
+        where: { id },
+        include: { objectives: { orderBy: { createdAt: 'desc' }, include: { tasks: true } } },
+      })
+    }
+
+    secured.get('/api/projects/:id', async (req, reply) => {
+      const p = await projectById((req.params as any).id)
+      if (!p) return reply.code(404).send({ error: 'not found' })
+      return p
+    })
+
+    secured.get('/api/projects/:id/tree', async (req, reply) => {
+      const p = await prisma.project.findUnique({ where: { id: (req.params as any).id } })
+      if (!p) return reply.code(404).send({ error: 'not found' })
+      await ensureProject(p.name)
+      return { project: p.name, nodes: listTree(p.name, (req.query as any).path || '') }
+    })
+
+    secured.get('/api/projects/:id/file', async (req, reply) => {
+      const p = await prisma.project.findUnique({ where: { id: (req.params as any).id } })
+      if (!p) return reply.code(404).send({ error: 'not found' })
+      const rel = (req.query as any).path
+      if (!rel) return reply.code(400).send({ error: 'path required' })
+      try {
+        return readProjectFile(p.name, rel)
+      } catch (err) {
+        return reply.code(404).send({ error: String(err) })
+      }
+    })
+
+    secured.get('/api/projects/:id/log', async (req, reply) => {
+      const p = await prisma.project.findUnique({ where: { id: (req.params as any).id } })
+      if (!p) return reply.code(404).send({ error: 'not found' })
+      return gitLog(p.name, Number((req.query as any).limit ?? 50))
+    })
+
+    secured.get('/api/projects/:id/diff', async (req, reply) => {
+      const p = await prisma.project.findUnique({ where: { id: (req.params as any).id } })
+      if (!p) return reply.code(404).send({ error: 'not found' })
+      const hash = (req.query as any).hash
+      if (!hash) return reply.code(400).send({ error: 'hash required' })
+      return { diff: await gitShow(p.name, hash) }
     })
 
     /* Objectives */
