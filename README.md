@@ -35,7 +35,7 @@ retries failures, and writes a final report.
 | REST API | http://192.168.0.60:4000 |
 | Proxmox UI | https://192.168.0.50:8006 |
 
-Admin password is in `control/.env` (`ADMIN_PASSWORD`, currently `CHANGE_ME`).
+Admin password lives in `control/.env` (`ADMIN_PASSWORD`). Change it there and redeploy.
 
 ---
 
