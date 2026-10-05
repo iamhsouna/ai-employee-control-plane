@@ -31,6 +31,11 @@ retries failures, and writes a final report.
 | **Alerts** engine + optional webhook + dashboard panel | ✅ |
 | **Direct chat** with any employee + per-employee performance stats | ✅ |
 | **Scheduled/recurring objectives** (cron) with overlap protection | ✅ |
+| **RBAC + users** (admin/operator/viewer) + **audit log** | ✅ |
+| **OIDC/SSO** (bundled Dex for testing) | ✅ |
+| **Role & project templates** | ✅ |
+| **GPU passthrough** with GPU-aware placement | ✅ |
+| **Backups**: DB dump + workspace archive + container image, scheduled | ✅ |
 
 ---
 
@@ -150,6 +155,41 @@ If the previous run is still in flight, the schedule **defers instead of piling 
 **Schedules** tab lets you create, pause/resume, run now, and delete them;
 `GET/POST /api/schedules`, `PATCH/DELETE /api/schedules/:id`, `POST /api/schedules/:id/run`.
 
+### Access control, SSO & audit
+
+Local users have a role: **viewer** (read-only), **operator** (mutations), **admin**
+(users, settings, deletes). A bootstrap admin is created on first boot from `ADMIN_PASSWORD` /
+`ADMIN_EMAIL`. JWT sessions; role is enforced per request. **OIDC/SSO** is supported via
+discovery + JWKS id_token verification (`OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`,
+optional `OIDC_ALLOWED_DOMAINS`, `OIDC_DEFAULT_ROLE`); users are auto-provisioned on first login.
+A bundled **Dex** provider is included for testing: `docker compose --profile oidc up -d`
+(login `admin@example.com` / `password`). Every mutating request is written to an **audit log**
+(`GET /api/audit`). The dashboard hides admin-only controls and shows the current role.
+
+### Templates
+
+**Role templates** (`kind: role`) attach instructions + a default model + skills to a role; the
+control plane prepends the instructions to that employee's task prompts. **Project templates**
+(`kind: project`) seed a starter file tree when a project is created (e.g. `project:python-cli`,
+`project:node-app`). Manage them with `GET/POST/DELETE /api/templates` or the dashboard Security
+tab; pick a role template when provisioning an employee and a project template when creating a
+project.
+
+### GPU passthrough
+
+A node lists `gpuDevices` (e.g. `["/dev/dri/renderD128"]`). An employee with `gpu: true` is
+**placed on a GPU-capable node** and gets the device attached (`dev0`, applied over SSH since
+device passthrough is root@pam-only). The worker reports GPU presence in its metrics.
+
+### Backups
+
+`POST /api/backup/run` (or the schedule set by `BACKUP_CRON`) produces three artifacts into
+`BACKUP_DIR` (host `/srv/aie-backups`): a **Postgres dump** (`pg_dump`), a **workspace archive**
+(`tar.gz` of all projects), and a **container image** via `vzdump` of the control-plane CT into the
+configured storage (`BACKUP_STORAGE`, e.g. `local` or a PBS datastore). History is stored in the
+`Backup` table and shown in the dashboard. PBS deployments just point `BACKUP_STORAGE` at the PBS
+storage.
+
 ---
 
 ## Repository layout
@@ -203,5 +243,6 @@ Avoid `opencode/mimo-*` models — they return server errors.
 
 ## Roadmap
 
-- OIDC/RBAC, audit log, per-task approval gates
-- GPU passthrough for future nodes; PBS backups of the control plane
+- Per-task approval gates and per-role model/tool policies
+- Point backups at a Proxmox Backup Server (PBS) datastore
+- Template gallery + scheduled project snapshots

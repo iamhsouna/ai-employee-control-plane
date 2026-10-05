@@ -21,6 +21,29 @@ export const config = {
     dailyUsd: process.env.DAILY_BUDGET_USD ? Number(process.env.DAILY_BUDGET_USD) : null,
     enforce: process.env.BUDGET_ENFORCE !== '0',
   },
+  auth: {
+    adminEmail: process.env.ADMIN_EMAIL ?? 'admin@aie.local',
+    dashboardUrl: process.env.DASHBOARD_URL ?? 'http://192.168.0.60:8080',
+  },
+  oidc: {
+    issuer: process.env.OIDC_ISSUER ?? '',
+    clientId: process.env.OIDC_CLIENT_ID ?? '',
+    clientSecret: process.env.OIDC_CLIENT_SECRET ?? '',
+    redirectUri: process.env.OIDC_REDIRECT_URI ?? 'http://192.168.0.60:8080/api/auth/oidc/callback',
+    scopes: process.env.OIDC_SCOPES ?? 'openid profile email',
+    allowedDomains: (process.env.OIDC_ALLOWED_DOMAINS ?? '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean),
+    defaultRole: process.env.OIDC_DEFAULT_ROLE ?? 'operator',
+  },
+  backup: {
+    dir: process.env.BACKUP_DIR ?? '/backups',
+    storage: process.env.BACKUP_STORAGE ?? 'local',
+    cron: process.env.BACKUP_CRON ?? '30 3 * * *',
+    enabled: process.env.BACKUP_ENABLED === '1',
+    controlCtid: Number(process.env.CONTROL_CTID ?? 200),
+  },
   worker: {
     cpu: Number(process.env.WORKER_CPU ?? 2),
     memory: Number(process.env.WORKER_MEMORY ?? 2048),

@@ -140,6 +140,18 @@ export async function commitAll(name: string, message: string): Promise<string |
   }
 }
 
+/** Write template files into a project (without overwriting existing files) and commit. */
+export async function seedFiles(name: string, files: Record<string, string>): Promise<string | null> {
+  const dir = projectDir(name)
+  fs.mkdirSync(dir, { recursive: true })
+  for (const [rel, content] of Object.entries(files || {})) {
+    const abs = safeJoin(name, rel)
+    fs.mkdirSync(path.dirname(abs), { recursive: true })
+    if (!fs.existsSync(abs)) fs.writeFileSync(abs, content)
+  }
+  return commitAll(name, 'chore: apply project template')
+}
+
 /* --------------------------- remote sync (GitHub) -------------------------- */
 
 async function githubApi(

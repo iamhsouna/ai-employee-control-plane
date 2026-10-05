@@ -1,0 +1,28 @@
+# Example local OIDC provider (Dex) for testing SSO.
+# Enable with:  docker compose --profile oidc up -d
+# Then set OIDC_ISSUER=http://192.168.0.60:5556/dex in control/.env
+# Test login: admin@example.com / password
+issuer: http://192.168.0.60:5556/dex
+
+skipApprovalScreen: true
+
+storage:
+  type: memory
+
+web:
+  http: 0.0.0.0:5556
+
+staticClients:
+  - id: aie-control
+    redirectURIs:
+      - 'http://192.168.0.60:8080/api/auth/oidc/callback'
+    name: 'AI Employee Control Plane'
+    secret: aie-control-secret
+
+enablePasswordDB: true
+staticPasswords:
+  - email: 'admin@example.com'
+    # bcrypt hash of "password"
+    hash: '$2b$10$BhwwKI6BuOEWmltTWtyd.eMdKyomrJ3XoXt4rUKqIP23mQaqW4vHy'
+    username: 'admin'
+    userID: '08a8684b-db88-4b73-90a9-3cd1661f5466'

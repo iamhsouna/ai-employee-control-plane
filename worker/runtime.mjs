@@ -105,6 +105,7 @@ function metrics() {
     uptime: Math.round(os.uptime()),
     busy,
     currentTaskId,
+    gpu: fs.existsSync('/dev/dri'),
   }
 }
 
@@ -247,6 +248,7 @@ async function executeTask(task) {
   await ensureGit(workspace)
   try {
     const models = [identity.model, ...FALLBACK_MODELS].filter((m, i, a) => a.indexOf(m) === i)
+    const prompt = task.instructions ? `${task.instructions}\n\n---\n\n${task.description}` : task.description
     let code = -1
     let output = ''
     let error
@@ -254,7 +256,7 @@ async function executeTask(task) {
     const totUsage = { inputTokens: 0, outputTokens: 0, reasoningTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, cost: 0 }
     for (const model of models) {
       log(`running with model ${model}`)
-      const r = await runOpenCode(task.description, workspace, model)
+      const r = await runOpenCode(prompt, workspace, model)
       code = r.code
       output = r.output
       error = r.error

@@ -131,6 +131,45 @@ interface Schedule {
   lastObjectiveId?: string | null
   createdAt: string
 }
+interface UserRec {
+  id: string
+  email: string
+  name?: string | null
+  role: string
+  provider: string
+  lastLoginAt?: string | null
+}
+interface AuditEntry {
+  id: string
+  actor: string
+  role?: string | null
+  action: string
+  targetId?: string | null
+  status?: number | null
+  detail?: any
+  createdAt: string
+}
+interface TemplateRec {
+  id: string
+  kind: string
+  name: string
+  role?: string | null
+  description?: string | null
+  model?: string | null
+  instructions?: string | null
+  skills?: any[]
+  files?: Record<string, string>
+}
+interface BackupRec {
+  id: string
+  kind: string
+  target?: string | null
+  path?: string | null
+  sizeBytes: number
+  status: string
+  error?: string | null
+  createdAt: string
+}
 interface TreeNode {
   name: string
   path: string
@@ -170,6 +209,13 @@ function Badge({ text, cls }: { text: string; cls: string }) {
 function Login({ onDone }: { onDone: () => void }) {
   const [pw, setPw] = useState('')
   const [err, setErr] = useState('')
+  const [sso, setSso] = useState<{ enabled: boolean; issuer?: string }>({ enabled: false })
+  useEffect(() => {
+    fetch('/api/auth/oidc/config')
+      .then((r) => r.json())
+      .then(setSso)
+      .catch(() => {})
+  }, [])
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
     try {
@@ -199,6 +245,17 @@ function Login({ onDone }: { onDone: () => void }) {
         <button className="w-full rounded-lg border border-neon/50 bg-neon/10 py-2 text-sm font-medium text-neon hover:bg-neon/20">
           Authenticate
         </button>
+        {sso.enabled && (
+          <>
+            <div className="text-center text-[10px] font-mono uppercase tracking-widest text-slate-600">or</div>
+            <a
+              href="/api/auth/oidc/login"
+              className="block w-full rounded-lg border border-violet/50 bg-violet/10 py-2 text-center text-sm font-medium text-violet-200 hover:bg-violet/20"
+            >
+              Sign in with SSO
+            </a>
+          </>
+        )}
       </form>
     </div>
   )
@@ -285,7 +342,7 @@ function severityCls(s: string) {
       : 'text-sky-300 border-sky-400/40 bg-sky-400/10'
 }
 
-function EmployeeCard({ e, onRecycle, onDestroy, onOpen }: { e: Employee; onRecycle: () => void; onDestroy: () => void; onOpen: () => void }) {
+function EmployeeCard({ e, onRecycle, onDestroy, onOpen, canAdmin }: { e: Employee; onRecycle: () => void; onDestroy: () => void; onOpen: () => void; canAdmin?: boolean }) {
   const m = e.metrics || {}
   const cpu = m.cpus ? Math.min(100, ((m.load1 || 0) / m.cpus) * 100) : 0
   const mem = m.memPct || 0
@@ -323,7 +380,7 @@ function EmployeeCard({ e, onRecycle, onDestroy, onOpen }: { e: Employee; onRecy
         </div>
         <div className="flex gap-2">
           <button onClick={onRecycle} title="Recycle (fresh container)" className="rounded border border-edge px-2 py-1 text-[11px] text-slate-300 hover:border-violet/50 hover:text-violet-300">↻</button>
-          <button onClick={onDestroy} title="Destroy" className="rounded border border-edge px-2 py-1 text-[11px] text-slate-300 hover:border-rose-400/50 hover:text-rose-300">✕</button>
+          {canAdmin && <button onClick={onDestroy} title="Destroy" className="rounded border border-edge px-2 py-1 text-[11px] text-slate-300 hover:border-rose-400/50 hover:text-rose-300">✕</button>}
         </div>
       </div>
     </div>
@@ -381,12 +438,23 @@ function TaskGraph({ tasks }: { tasks: Task[] }) {
 }
 
 /* ------------------------------ employee form ----------------------------- */
-function EmployeeForm({ onCreated }: { onCreated: () => void }) {
+function EmployeeForm({ onCreated, templates }: { onCreated: () => void; templates: TemplateRec[] }) {
   const [name, setName] = useState('')
   const [role, setRole] = useState('developer')
   const [model, setModel] = useState('opencode/big-pickle')
   const [budget, setBudget] = useState('')
+  const [gpu, setGpu] = useState(false)
+  const [instructions, setInstructions] = useState('')
   const [busy, setBusy] = useState(false)
+  const roleTemplates = templates.filter((t) => t.kind === 'role')
+  const applyTemplate = (id: string) => {
+    const t = roleTemplates.find((x) => x.id === id)
+    if (t) {
+      if (t.role) setRole(t.role)
+      if (t.model) setModel(t.model)
+      setInstructions(t.instructions ?? '')
+    }
+  }
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!name) return
@@ -394,7 +462,14 @@ function EmployeeForm({ onCreated }: { onCreated: () => void }) {
     try {
       await api('/employees', {
         method: 'POST',
-        body: JSON.stringify({ name, role, model, monthlyBudgetUsd: budget === '' ? null : Number(budget) }),
+        body: JSON.stringify({
+          name,
+          role,
+          model,
+          monthlyBudgetUsd: budget === '' ? null : Number(budget),
+          gpu,
+          instructions: instructions || null,
+        }),
       })
       setName('')
       onCreated()
@@ -428,6 +503,20 @@ function EmployeeForm({ onCreated }: { onCreated: () => void }) {
         <label className="text-[10px] font-mono uppercase text-slate-500">monthly budget $</label>
         <input value={budget} onChange={(e) => setBudget(e.target.value)} placeholder="∞" className="w-24 rounded border border-edge bg-ink px-2 py-1.5 text-sm outline-none focus:border-neon" />
       </div>
+      <div className="flex flex-col gap-1">
+        <label className="text-[10px] font-mono uppercase text-slate-500">role template</label>
+        <select onChange={(e) => applyTemplate(e.target.value)} defaultValue="" className="rounded border border-edge bg-ink px-2 py-1.5 text-sm outline-none focus:border-neon">
+          <option value="">— none —</option>
+          {roleTemplates.map((t) => (
+            <option key={t.id} value={t.id}>
+              {t.name.replace('role:', '')}
+            </option>
+          ))}
+        </select>
+      </div>
+      <label className="flex items-center gap-2 text-[12px] text-slate-300">
+        <input type="checkbox" checked={gpu} onChange={(e) => setGpu(e.target.checked)} className="accent-neon" /> GPU
+      </label>
       <button disabled={busy} className="rounded-lg border border-neon/50 bg-neon/10 px-4 py-2 text-sm text-neon hover:bg-neon/20 disabled:opacity-40">
         {busy ? 'Provisioning…' : '+ Provision employee'}
       </button>
@@ -436,15 +525,17 @@ function EmployeeForm({ onCreated }: { onCreated: () => void }) {
 }
 
 /* ------------------------------ project form ------------------------------ */
-function ProjectForm({ onCreate }: { onCreate: (name: string, description: string) => void }) {
+function ProjectForm({ onCreate, templates }: { onCreate: (name: string, description: string, templateId: string) => void; templates: TemplateRec[] }) {
   const [name, setName] = useState('')
   const [desc, setDesc] = useState('')
+  const [tplId, setTplId] = useState('')
+  const projectTemplates = templates.filter((t) => t.kind === 'project')
   return (
     <form
       onSubmit={(e) => {
         e.preventDefault()
         if (!name) return
-        onCreate(name, desc)
+        onCreate(name, desc, tplId)
         setName('')
         setDesc('')
       }}
@@ -458,6 +549,17 @@ function ProjectForm({ onCreate }: { onCreate: (name: string, description: strin
         <label className="text-[10px] font-mono uppercase text-slate-500">description</label>
         <input value={desc} onChange={(e) => setDesc(e.target.value)} placeholder="what the fleet should build" className="w-full rounded border border-edge bg-ink px-2 py-1.5 text-sm outline-none focus:border-neon" />
       </div>
+      <div className="flex flex-col gap-1">
+        <label className="text-[10px] font-mono uppercase text-slate-500">template</label>
+        <select value={tplId} onChange={(e) => setTplId(e.target.value)} className="rounded border border-edge bg-ink px-2 py-1.5 text-sm outline-none focus:border-neon">
+          <option value="">— none —</option>
+          {projectTemplates.map((t) => (
+            <option key={t.id} value={t.id}>
+              {t.name.replace('project:', '')}
+            </option>
+          ))}
+        </select>
+      </div>
       <button className="rounded-lg border border-violet/50 bg-violet/10 px-4 py-2 text-sm text-violet-200 hover:bg-violet/20">+ Create project</button>
     </form>
   )
@@ -466,7 +568,7 @@ function ProjectForm({ onCreate }: { onCreate: (name: string, description: strin
 /* -------------------------------- node form ------------------------------- */
 function NodeForm({ onCreate }: { onCreate: (p: any) => void }) {
   const [open, setOpen] = useState(false)
-  const [f, setF] = useState({ name: '', pveNode: '', pveHost: 'https://192.168.0.50:8006', pveTokenId: '', pveTokenSecret: '', ipPrefix: '10.10.0', ctidBase: '320', ctidMax: '399', maxEmployees: '50' })
+  const [f, setF] = useState({ name: '', pveNode: '', pveHost: 'https://192.168.0.50:8006', pveTokenId: '', pveTokenSecret: '', ipPrefix: '10.10.0', ctidBase: '320', ctidMax: '399', maxEmployees: '50', gpuDevices: '/dev/dri/renderD128' })
   const set = (k: string) => (e: React.ChangeEvent<HTMLInputElement>) => setF({ ...f, [k]: e.target.value })
   if (!open)
     return (
@@ -488,6 +590,7 @@ function NodeForm({ onCreate }: { onCreate: (p: any) => void }) {
           ctidBase: Number(f.ctidBase),
           ctidMax: Number(f.ctidMax),
           maxEmployees: Number(f.maxEmployees),
+          gpuDevices: f.gpuDevices ? f.gpuDevices.split(',').map((s) => s.trim()).filter(Boolean) : [],
         })
         setF({ ...f, name: '', pveNode: '' })
         setOpen(false)
@@ -505,6 +608,7 @@ function NodeForm({ onCreate }: { onCreate: (p: any) => void }) {
           ['ctidBase', 'ctid base', '320'],
           ['ctidMax', 'ctid max', '399'],
           ['maxEmployees', 'max employees', '50'],
+          ['gpuDevices', 'gpu devices (comma)', '/dev/dri/renderD128'],
         ] as const
       ).map(([k, label, ph]) => (
         <label key={k} className="flex flex-col gap-1">
@@ -570,10 +674,94 @@ function ScheduleForm({ projects, onCreate }: { projects: Project[]; onCreate: (
   )
 }
 
+/* ------------------------------- user form -------------------------------- */
+function UserForm({ onCreate }: { onCreate: (p: any) => void }) {
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [role, setRole] = useState('viewer')
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault()
+        if (!email || !password) return
+        onCreate({ email, password, role })
+        setEmail('')
+        setPassword('')
+      }}
+      className="flex flex-wrap items-end gap-2"
+    >
+      <input value={email} onChange={(e) => setEmail(e.target.value)} placeholder="email" className="rounded border border-edge bg-ink px-2 py-1.5 text-sm outline-none focus:border-neon" />
+      <input value={password} onChange={(e) => setPassword(e.target.value)} type="password" placeholder="password" className="w-32 rounded border border-edge bg-ink px-2 py-1.5 text-sm outline-none focus:border-neon" />
+      <select value={role} onChange={(e) => setRole(e.target.value)} className="rounded border border-edge bg-ink px-2 py-1.5 text-sm outline-none focus:border-neon">
+        {['viewer', 'operator', 'admin'].map((r) => (
+          <option key={r}>{r}</option>
+        ))}
+      </select>
+      <button className="rounded border border-neon/50 bg-neon/10 px-3 py-1.5 text-[12px] text-neon hover:bg-neon/20">+ add user</button>
+    </form>
+  )
+}
+
+/* ----------------------------- template form ------------------------------ */
+function TemplateForm({ onCreate }: { onCreate: (p: any) => void }) {
+  const [kind, setKind] = useState('role')
+  const [name, setName] = useState('')
+  const [role, setRole] = useState('developer')
+  const [model, setModel] = useState('opencode/big-pickle')
+  const [instructions, setInstructions] = useState('')
+  const [files, setFiles] = useState('{}')
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault()
+        if (!name) return
+        let f: any = {}
+        if (kind === 'project') {
+          try {
+            f = JSON.parse(files)
+          } catch {
+            alert('files must be valid JSON')
+            return
+          }
+        }
+        onCreate({ kind, name, role: kind === 'role' ? role : null, model: kind === 'role' ? model : null, instructions: instructions || null, files: f })
+        setName('')
+        setInstructions('')
+      }}
+      className="space-y-2"
+    >
+      <div className="flex flex-wrap gap-2">
+        <select value={kind} onChange={(e) => setKind(e.target.value)} className="rounded border border-edge bg-ink px-2 py-1.5 text-sm">
+          {['role', 'project'].map((k) => (
+            <option key={k}>{k}</option>
+          ))}
+        </select>
+        <input value={name} onChange={(e) => setName(e.target.value)} placeholder="template name" className="rounded border border-edge bg-ink px-2 py-1.5 text-sm" />
+        {kind === 'role' && <input value={role} onChange={(e) => setRole(e.target.value)} placeholder="role" className="w-28 rounded border border-edge bg-ink px-2 py-1.5 text-sm" />}
+        {kind === 'role' && (
+          <select value={model} onChange={(e) => setModel(e.target.value)} className="rounded border border-edge bg-ink px-2 py-1.5 text-sm">
+            {['opencode/big-pickle', 'opencode/space-bunny-free', 'opencode/nemotron-3.5-lightning-free', 'opencode/longcat-2.5-preview-free', 'opencode/fledge-alpha-free', 'opencode/ling-3.1-flash-free'].map((m) => (
+              <option key={m}>{m}</option>
+            ))}
+          </select>
+        )}
+      </div>
+      <textarea
+        value={kind === 'role' ? instructions : files}
+        onChange={(e) => (kind === 'role' ? setInstructions(e.target.value) : setFiles(e.target.value))}
+        rows={3}
+        placeholder={kind === 'role' ? 'role instructions…' : '{"README.md":"# hi"}'}
+        className="w-full rounded border border-edge bg-ink px-2 py-1.5 font-mono text-[12px]"
+      />
+      <button className="rounded border border-violet/50 bg-violet/10 px-3 py-1.5 text-[12px] text-violet-200 hover:bg-violet/20">+ save template</button>
+    </form>
+  )
+}
+
 /* ---------------------------------- app ----------------------------------- */
 export default function App() {
   const [authed, setAuthed] = useState(!!getToken())
-  const [tab, setTab] = useState<'command' | 'fleet' | 'projects' | 'schedules' | 'nodes' | 'usage' | 'activity'>('command')
+  const [tab, setTab] = useState<'command' | 'fleet' | 'projects' | 'schedules' | 'nodes' | 'usage' | 'security' | 'activity'>('command')
   const [employees, setEmployees] = useState<Employee[]>([])
   const [objectives, setObjectives] = useState<Objective[]>([])
   const [tasks, setTasks] = useState<Task[]>([])
@@ -587,6 +775,11 @@ export default function App() {
   const [perfStats, setPerfStats] = useState<Stat[]>([])
   const [messages, setMessages] = useState<{ id: string; role: string; content: string; createdAt: string }[]>([])
   const [chatText, setChatText] = useState('')
+  const [me, setMe] = useState<{ role: string; email: string } | null>(null)
+  const [users, setUsers] = useState<UserRec[]>([])
+  const [audit, setAudit] = useState<AuditEntry[]>([])
+  const [templates, setTemplates] = useState<TemplateRec[]>([])
+  const [backups, setBackups] = useState<BackupRec[]>([])
   const [proj, setProj] = useState<Project | null>(null)
   const [tree, setTree] = useState<TreeNode[]>([])
   const [commits, setCommits] = useState<Commit[]>([])
@@ -611,6 +804,7 @@ export default function App() {
       setNodes(o.nodes || [])
       setAlerts(o.alerts || [])
       setSchedules(o.schedules || [])
+      if (o.templates) setTemplates(o.templates)
     } catch {
       /* ignore */
     }
@@ -676,6 +870,49 @@ export default function App() {
     return () => clearInterval(iv)
   }, [authed, selectedEmp])
 
+  useEffect(() => {
+    const url = new URL(location.href)
+    const t = url.searchParams.get('sso_token')
+    const e = url.searchParams.get('sso_error')
+    if (t) {
+      setToken(t)
+      url.searchParams.delete('sso_token')
+      history.replaceState({}, '', url.pathname + url.search)
+      setAuthed(true)
+    } else if (e) {
+      alert('SSO error: ' + e)
+      url.searchParams.delete('sso_error')
+      history.replaceState({}, '', url.pathname)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!authed) return
+    api('/me')
+      .then(setMe)
+      .catch(() => {})
+  }, [authed])
+
+  useEffect(() => {
+    if (!authed || tab !== 'security') return
+    const load = async () => {
+      try {
+        const [u, a, t, b] = await Promise.all([api('/users'), api('/audit?limit=200'), api('/templates'), api('/backups')])
+        setUsers(u)
+        setAudit(a)
+        setTemplates(t)
+        setBackups(b)
+      } catch {
+        /* ignore */
+      }
+    }
+    load()
+    const iv = setInterval(load, 8000)
+    return () => clearInterval(iv)
+  }, [authed, tab])
+
+  const isAdmin = me?.role === 'admin'
+
   const stats = useMemo(() => {
     const online = employees.filter((e) => e.status === 'online' || e.status === 'busy').length
     const running = tasks.filter((t) => t.state === 'running' || t.state === 'assigned').length
@@ -729,8 +966,8 @@ export default function App() {
     setFile(null)
     setDiff((await api(`/projects/${proj.id}/diff?hash=${hash}`)).diff)
   }
-  const createProject = async (name: string, description: string) => {
-    await api('/projects', { method: 'POST', body: JSON.stringify({ name, description }) })
+  const createProject = async (name: string, description: string, templateId?: string) => {
+    await api('/projects', { method: 'POST', body: JSON.stringify({ name, description, templateId: templateId || null }) })
     await refresh()
   }
   const pushProject = async (id: string) => {
@@ -792,6 +1029,28 @@ export default function App() {
     await api(`/schedules/${id}`, { method: 'DELETE' })
     await refresh()
   }
+  const createUser = async (p: any) => {
+    await api('/users', { method: 'POST', body: JSON.stringify(p) })
+    setUsers(await api('/users'))
+  }
+  const deleteUser = async (id: string) => {
+    if (!confirm('Delete this user?')) return
+    await api(`/users/${id}`, { method: 'DELETE' })
+    setUsers(await api('/users'))
+  }
+  const createTemplate = async (p: any) => {
+    await api('/templates', { method: 'POST', body: JSON.stringify(p) })
+    setTemplates(await api('/templates'))
+  }
+  const deleteTemplate = async (id: string) => {
+    if (!confirm('Delete this template?')) return
+    await api(`/templates/${id}`, { method: 'DELETE' })
+    setTemplates(await api('/templates'))
+  }
+  const runBackupNow = async () => {
+    await api('/backup/run', { method: 'POST', body: JSON.stringify({ target: 'all' }) })
+    setTimeout(async () => setBackups(await api('/backups')), 5000)
+  }
 
   if (!authed) return <Login onDone={() => setAuthed(true)} />
 
@@ -822,6 +1081,7 @@ export default function App() {
             <span className={`h-2 w-2 rounded-full ${wsState === 'open' ? 'bg-emerald-400' : 'bg-rose-400'}`} />
             {wsState === 'open' ? 'live' : wsState}
           </div>
+          {me && <span className="rounded border border-edge px-2 py-0.5 text-[10px] font-mono uppercase text-slate-400">{me.role}</span>}
           <button onClick={() => { setToken(''); location.reload() }} className="text-[11px] font-mono text-slate-500 hover:text-rose-300">sign out</button>
         </div>
       </header>
@@ -843,15 +1103,17 @@ export default function App() {
 
       {/* tabs */}
       <div className="mb-4 flex gap-2">
-        {(['command', 'fleet', 'projects', 'schedules', 'nodes', 'usage', 'activity'] as const).map((t) => (
-          <button
-            key={t}
-            onClick={() => setTab(t)}
-            className={`rounded-lg border px-4 py-1.5 text-sm capitalize ${tab === t ? 'border-neon/50 bg-neon/10 text-neon' : 'border-edge text-slate-400 hover:text-slate-200'}`}
-          >
-            {t === 'command' ? 'Command center' : t}
-          </button>
-        ))}
+        {(['command', 'fleet', 'projects', 'schedules', 'nodes', 'usage', 'security', 'activity'] as const)
+          .filter((t) => t !== 'security' || me?.role === 'admin')
+          .map((t) => (
+            <button
+              key={t}
+              onClick={() => setTab(t)}
+              className={`rounded-lg border px-4 py-1.5 text-sm capitalize ${tab === t ? 'border-neon/50 bg-neon/10 text-neon' : 'border-edge text-slate-400 hover:text-slate-200'}`}
+            >
+              {t === 'command' ? 'Command center' : t}
+            </button>
+          ))}
       </div>
 
       {tab === 'command' && (
@@ -915,10 +1177,10 @@ export default function App() {
 
       {tab === 'fleet' && (
         <div className="space-y-5">
-          <EmployeeForm onCreated={refresh} />
+          <EmployeeForm onCreated={refresh} templates={templates} />
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
             {employees.map((e) => (
-              <EmployeeCard key={e.id} e={e} onOpen={() => openEmp(e.id)} onRecycle={() => recycle(e.id)} onDestroy={() => destroy(e.id)} />
+              <EmployeeCard key={e.id} e={e} onOpen={() => openEmp(e.id)} onRecycle={() => recycle(e.id)} onDestroy={() => destroy(e.id)} canAdmin={isAdmin} />
             ))}
           </div>
         </div>
@@ -926,7 +1188,7 @@ export default function App() {
 
       {tab === 'projects' && (
         <div className="space-y-5">
-          <ProjectForm onCreate={createProject} />
+          <ProjectForm onCreate={createProject} templates={templates} />
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {projects.map((p) => {
               const projObjs = objectives.filter((o) => o.projectId === p.id)
@@ -1089,7 +1351,82 @@ export default function App() {
               </table>
             </div>
           </div>
-          {usage && <BudgetEditor budgets={usage.budgets} onSave={saveBudgets} />}
+          {usage && isAdmin && <BudgetEditor budgets={usage.budgets} onSave={saveBudgets} />}
+        </div>
+      )}
+
+      {tab === 'security' && (
+        <div className="grid gap-5 lg:grid-cols-2">
+          <div className="card p-4">
+            <div className="mb-3 text-[11px] font-mono uppercase tracking-widest text-slate-500">users & roles</div>
+            <UserForm onCreate={createUser} />
+            <div className="mt-3 space-y-1">
+              {users.map((u) => (
+                <div key={u.id} className="flex items-center justify-between border-t border-edge/40 py-1.5 text-[12px]">
+                  <div>
+                    <span className="text-slate-200">{u.email}</span>
+                    <span className="ml-2 text-[10px] font-mono uppercase text-slate-500">
+                      {u.role} · {u.provider}
+                    </span>
+                  </div>
+                  <button onClick={() => deleteUser(u.id)} className="text-[11px] text-slate-500 hover:text-rose-300">delete</button>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="card p-4">
+            <div className="mb-3 flex items-center justify-between">
+              <span className="text-[11px] font-mono uppercase tracking-widest text-slate-500">backups</span>
+              <button onClick={runBackupNow} className="rounded border border-neon/40 bg-neon/10 px-2 py-1 text-[11px] text-neon hover:bg-neon/20">run now</button>
+            </div>
+            <div className="space-y-1 text-[11px] font-mono">
+              {backups.map((b) => (
+                <div key={b.id} className="flex items-center gap-2 border-t border-edge/40 py-1">
+                  <span className="text-slate-300">{b.kind}</span>
+                  <span className="text-slate-500">{(b.sizeBytes / 1e6).toFixed(1)} MB</span>
+                  <Badge text={b.status} cls={b.status === 'ok' ? STATE_COLORS.online : b.status === 'failed' ? STATE_COLORS.error : STATE_COLORS.provisioning} />
+                  <span className="ml-auto text-slate-600">{b.createdAt.slice(0, 16).replace('T', ' ')}</span>
+                </div>
+              ))}
+              {backups.length === 0 && <div className="text-slate-600">no backups yet</div>}
+            </div>
+          </div>
+
+          <div className="card p-4 lg:col-span-2">
+            <div className="mb-3 text-[11px] font-mono uppercase tracking-widest text-slate-500">role & project templates</div>
+            <TemplateForm onCreate={createTemplate} />
+            <div className="mt-3 grid gap-2 md:grid-cols-2">
+              {templates.map((t) => (
+                <div key={t.id} className="rounded border border-edge/50 p-2 text-[11px]">
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-200">{t.name}</span>
+                    <button onClick={() => deleteTemplate(t.id)} className="text-slate-500 hover:text-rose-300">✕</button>
+                  </div>
+                  <div className="text-[10px] font-mono uppercase text-slate-500">
+                    {t.kind}
+                    {t.role ? ` · ${t.role}` : ''}
+                    {t.model ? ` · ${t.model.replace('opencode/', '')}` : ''}
+                  </div>
+                  {t.instructions && <div className="mt-1 text-slate-500">{t.instructions.slice(0, 140)}</div>}
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="card p-4 lg:col-span-2">
+            <div className="mb-3 text-[11px] font-mono uppercase tracking-widest text-slate-500">audit log</div>
+            <div className="max-h-72 space-y-1 overflow-y-auto font-mono text-[11px]">
+              {audit.map((a) => (
+                <div key={a.id} className="flex gap-3 border-b border-edge/40 pb-1">
+                  <span className="shrink-0 text-slate-600">{a.createdAt.slice(0, 19).replace('T', ' ')}</span>
+                  <span className="shrink-0 text-violet-300/80">{a.actor}</span>
+                  <span className="truncate text-slate-400">{a.action}</span>
+                  <span className={`ml-auto shrink-0 ${a.status && a.status >= 400 ? 'text-rose-300' : 'text-emerald-300/70'}`}>{a.status}</span>
+                </div>
+              ))}
+            </div>
+          </div>
         </div>
       )}
 

@@ -4,6 +4,7 @@ import { issueToken } from './provisioner.js'
 import { completeTask, logEvent, markRunning } from './orchestrator.js'
 import { recordUsage } from './metering.js'
 import { raiseAlert } from './alerts.js'
+import { roleInstructions } from './templates.js'
 
 function normalizeIp(ip?: string): string | undefined {
   return ip?.replace(/^::ffff:/, '')
@@ -71,6 +72,7 @@ export async function workerRoutes(app: FastifyInstance) {
     if (!task) return reply.code(204).send()
     await markRunning(task.id, emp.id)
     const project = task.projectId ? await prisma.project.findUnique({ where: { id: task.projectId } }) : null
+    const instructions = emp.instructions || (await roleInstructions(emp.role))
     return {
       task: {
         id: task.id,
@@ -78,6 +80,7 @@ export async function workerRoutes(app: FastifyInstance) {
         description: task.description,
         kind: task.kind,
         role: task.role,
+        instructions,
         project: project ? { id: project.id, name: project.name, repoUrl: project.repoUrl } : null,
       },
     }

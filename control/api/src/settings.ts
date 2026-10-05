@@ -6,6 +6,11 @@ export interface Settings {
   dailyBudgetUsd: number | null
   enforce: boolean
   webhookUrl: string
+  backupEnabled: boolean
+  backupCron: string
+  backupStorage: string
+  lastBackupAt: string | null
+  nextBackupAt: string | null
 }
 
 const DEFAULTS: Settings = {
@@ -13,6 +18,11 @@ const DEFAULTS: Settings = {
   dailyBudgetUsd: config.budgets.dailyUsd,
   enforce: config.budgets.enforce,
   webhookUrl: config.alerts.webhookUrl,
+  backupEnabled: config.backup.enabled,
+  backupCron: config.backup.cron,
+  backupStorage: config.backup.storage,
+  lastBackupAt: null,
+  nextBackupAt: null,
 }
 
 let cache: { v: Settings; at: number } | null = null

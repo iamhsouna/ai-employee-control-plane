@@ -52,9 +52,22 @@ services:
       MONTHLY_BUDGET_USD: ${MONTHLY_BUDGET_USD:-}
       DAILY_BUDGET_USD: ${DAILY_BUDGET_USD:-}
       BUDGET_ENFORCE: ${BUDGET_ENFORCE:-1}
+      DASHBOARD_URL: ${DASHBOARD_URL:-http://192.168.0.60:8080}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@aie.local}
+      OIDC_ISSUER: ${OIDC_ISSUER:-}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
+      OIDC_REDIRECT_URI: ${OIDC_REDIRECT_URI:-http://192.168.0.60:8080/api/auth/oidc/callback}
+      OIDC_ALLOWED_DOMAINS: ${OIDC_ALLOWED_DOMAINS:-}
+      OIDC_DEFAULT_ROLE: ${OIDC_DEFAULT_ROLE:-operator}
+      CONTROL_CTID: ${CONTROL_CTID:-200}
+      BACKUP_ENABLED: ${BACKUP_ENABLED:-1}
+      BACKUP_STORAGE: ${BACKUP_STORAGE:-local}
+      BACKUP_CRON: "${BACKUP_CRON:-30 3 * * *}"
     volumes:
       - /srv/workspaces:/srv/workspaces
       - /opt/aie/keys:/keys:ro
+      - /srv/aie-backups:/backups
     ports:
       - "4000:4000"
     depends_on:
@@ -70,6 +83,17 @@ services:
       - "8080:80"
     depends_on:
       - api
+    restart: unless-stopped
+
+  # Optional local OIDC provider for SSO. Start with: docker compose --profile oidc up -d
+  dex:
+    image: ghcr.io/dexidp/dex:v2.41.1
+    profiles: ["oidc"]
+    command: ["dex", "serve", "/etc/dex/config.yaml"]
+    volumes:
+      - ./dex/config.yaml:/etc/dex/config.yaml:ro
+    ports:
+      - "5556:5556"
     restart: unless-stopped
 
 volumes:

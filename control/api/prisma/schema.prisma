@@ -26,6 +26,7 @@ model Node {
   ctidMax        Int        @default(499)
   maxEmployees   Int        @default(50)
   labels         Json       @default("[]")
+  gpuDevices     Json       @default("[]")
   status         String     @default("online")
   createdAt      DateTime   @default(now())
   employees      Employee[]
@@ -49,6 +50,8 @@ model Employee {
   currentTaskId String?
   metrics       Json?
   monthlyBudgetUsd Float?
+  gpu           Boolean   @default(false)
+  instructions  String?
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
 
@@ -66,6 +69,7 @@ model Project {
   remoteUrl   String?
   autoPush    Boolean     @default(true)
   budgetUsd   Float?
+  templateId  String?
   lastPushedAt DateTime?
   createdAt   DateTime    @default(now())
   objectives  Objective[]
@@ -206,4 +210,59 @@ model Schedule {
   updatedAt       DateTime  @updatedAt
 
   @@index([enabled, nextRunAt])
+}
+
+model User {
+  id           String    @id @default(cuid())
+  email        String    @unique
+  name         String?
+  role         String    @default("viewer") // admin|operator|viewer
+  passwordHash String?
+  provider     String    @default("local") // local|oidc
+  oidcSub      String?   @unique
+  lastLoginAt  DateTime?
+  createdAt    DateTime  @default(now())
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  actor      String
+  role       String?
+  action     String
+  targetType String?
+  targetId   String?
+  detail     Json?
+  ip         String?
+  status     Int?
+  createdAt  DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([actor])
+}
+
+model Template {
+  id           String   @id @default(cuid())
+  kind         String   @default("role") // role|project
+  name         String   @unique
+  role         String?
+  description  String?
+  model        String?
+  instructions String?
+  skills       Json     @default("[]")
+  files        Json     @default("{}")
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
+
+model Backup {
+  id        String   @id @default(cuid())
+  kind      String // db|workspace|ct
+  target    String?
+  path      String?
+  sizeBytes Int      @default(0)
+  status    String   @default("running") // running|ok|failed
+  error     String?
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
 }

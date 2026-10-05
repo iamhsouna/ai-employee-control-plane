@@ -59,8 +59,8 @@ export async function ensureNode(): Promise<Node> {
   })
 }
 
-/** Choose a node for a new employee: most free capacity among online nodes. */
-export async function pickNode(nodeId?: string): Promise<Node> {
+/** Choose a node for a new employee: most free capacity among online eligible nodes. */
+export async function pickNode(nodeId?: string, requireGpu = false): Promise<Node> {
   if (nodeId) {
     const n = await prisma.node.findUnique({ where: { id: nodeId } })
     if (!n) throw new Error('node not found')
@@ -71,7 +71,11 @@ export async function pickNode(nodeId?: string): Promise<Node> {
     where: { status: 'online' },
     include: { _count: { select: { employees: true } } },
   })
-  const eligible = nodes.filter((n) => n._count.employees < n.maxEmployees)
+  let eligible = nodes.filter((n) => n._count.employees < n.maxEmployees)
+  if (requireGpu) {
+    const withGpu = eligible.filter((n) => Array.isArray(n.gpuDevices) && (n.gpuDevices as unknown[]).length > 0)
+    if (withGpu.length) eligible = withGpu
+  }
   if (!eligible.length) throw new Error('no node has free capacity')
   eligible.sort((a, b) => a._count.employees - b._count.employees)
   return eligible[0]
@@ -107,11 +111,13 @@ export interface CreateEmployeeInput {
   config?: Record<string, unknown>
   nodeId?: string
   monthlyBudgetUsd?: number
+  gpu?: boolean
+  instructions?: string
 }
 
 export async function createEmployee(input: CreateEmployeeInput) {
   await ensureNode()
-  const node = await pickNode(input.nodeId)
+  const node = await pickNode(input.nodeId, input.gpu ?? false)
   const ctid = await allocateCtid(node)
   const ip = await allocateIp(node)
   const emp = await prisma.employee.create({
@@ -127,6 +133,8 @@ export async function createEmployee(input: CreateEmployeeInput) {
       ip,
       nodeId: node.id,
       monthlyBudgetUsd: input.monthlyBudgetUsd ?? null,
+      gpu: input.gpu ?? false,
+      instructions: input.instructions ?? null,
     },
   })
   publishEvent({
@@ -168,7 +176,13 @@ async function cloneWithRetry(client: PveClient, goldenCtid: number, ctid: numbe
       await client.waitTask(upid)
       return
     } catch (err) {
-      if (String(err).includes('locked')) {
+      const msg = String(err)
+      if (msg.includes('already exists')) {
+        // Orphaned container from an earlier failed attempt — remove and retry.
+        await client.destroy(ctid).catch(() => {})
+        continue
+      }
+      if (msg.includes('locked')) {
         await new Promise((r) => setTimeout(r, 2000))
         continue
       }
@@ -195,6 +209,22 @@ async function doProvision(employeeId: string): Promise<void> {
   })
 
   await cloneWithRetry(client, node.goldenCtid, ctid, hostname)
+  // GPU passthrough (device passthrough is also root@pam-only, so use SSH).
+  if (emp.gpu) {
+    const devices = (node.gpuDevices as string[]) || []
+    if (devices.length) {
+      try {
+        await nodeExec(node.pveHost, `pct set ${ctid} -dev0 ${devices[0]}`)
+      } catch (err) {
+        publishEvent({
+          type: 'employee.warn',
+          message: `CT ${ctid}: GPU attach failed: ${String(err).slice(0, 140)}`,
+          employeeId,
+          at: new Date().toISOString(),
+        })
+      }
+    }
+  }
   // Apply the shared /workspace bind mount as root@pam over SSH (the API token
   // is not permitted to set bind mount points), then configure networking.
   try {
@@ -276,7 +306,7 @@ export async function recycleEmployee(employeeId: string): Promise<void> {
     where: { id: employeeId },
     data: { ctid, ip, status: 'provisioning', currentTaskId: null, nodeId: node.id },
   })
-  await provision(employeeId)
+  void provision(employeeId).catch((err) => failProvision(employeeId, err))
 }
 
 /** Generate and persist a fresh worker token. */

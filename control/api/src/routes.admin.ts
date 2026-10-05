@@ -1,35 +1,165 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { prisma } from './db.js'
-import { bearer, signAdmin, verifyAdmin } from './auth.js'
+import { bearer, hashPassword, signToken, verifyLocal, verifyToken, type AuthUser, type Role } from './auth.js'
 import { config } from './config.js'
 import { createEmployee, destroyEmployee, pveClientFor, recycleEmployee } from './provisioner.js'
 import { createChat, createObjective, logEvent, pushProjectById, tick } from './orchestrator.js'
-import { ensureProject, gitLog, gitShow, listTree, readProjectFile } from './git.js'
+import { ensureProject, gitLog, gitShow, listTree, readProjectFile, seedFiles } from './git.js'
 import { usageSummary } from './metering.js'
 import { getSettings, setSettings } from './settings.js'
 import { isValidCron, nextRun, describeCron } from './cron.js'
 import { runSchedule } from './schedules.js'
+import { oidcCallback, oidcEnabled, oidcLoginUrl } from './oidc.js'
+import { runBackup } from './backup.js'
 
-async function authAdmin(req: FastifyRequest, reply: FastifyReply) {
-  if (!verifyAdmin(bearer(req.headers.authorization))) {
+function redact(body: any) {
+  if (!body || typeof body !== 'object') return body
+  const clone: any = Array.isArray(body) ? [...body] : { ...body }
+  for (const k of Object.keys(clone)) {
+    if (/pass|secret|token/i.test(k)) clone[k] = '***'
+  }
+  return clone
+}
+
+/** Authenticate and enforce role-based access. GET = any role; mutations = operator+; some = admin. */
+async function authenticate(req: FastifyRequest, reply: FastifyReply) {
+  const user = verifyToken(bearer(req.headers.authorization))
+  if (!user) {
     reply.code(401).send({ error: 'unauthorized' })
+    return
+  }
+  ;(req as any).user = user
+  const url = req.url
+  // Admin-only even for reads.
+  if ((url.startsWith('/api/users') || url.startsWith('/api/audit')) && user.role !== 'admin') {
+    reply.code(403).send({ error: 'admin role required' })
+    return
+  }
+  if (req.method === 'GET') return
+  const adminOnly =
+    url.startsWith('/api/users') ||
+    (url.startsWith('/api/settings') && req.method !== 'GET') ||
+    (url.startsWith('/api/nodes') && req.method === 'DELETE') ||
+    (url.startsWith('/api/employees') && req.method === 'DELETE')
+  if (adminOnly && user.role !== 'admin') {
+    reply.code(403).send({ error: 'admin role required' })
+    return
+  }
+  if (!adminOnly && user.role === 'viewer') {
+    reply.code(403).send({ error: 'read-only role cannot perform this action' })
   }
 }
 
 export async function adminRoutes(app: FastifyInstance) {
   app.post('/api/login', async (req, reply) => {
-    const body = (req.body ?? {}) as { password?: string }
-    if (body.password !== config.adminPassword) {
-      return reply.code(401).send({ error: 'invalid password' })
+    const body = (req.body ?? {}) as { email?: string; password?: string }
+    if (!body.password) return reply.code(400).send({ error: 'password required' })
+    if (body.email) {
+      const u = await verifyLocal(body.email, body.password)
+      if (!u) return reply.code(401).send({ error: 'invalid credentials' })
+      return { token: signToken({ sub: u.id, email: u.email, role: u.role as Role }), email: u.email, role: u.role }
     }
-    return { token: signAdmin() }
+    // Password-only bootstrap admin login.
+    if (body.password === config.adminPassword) {
+      const admin = await prisma.user.findFirst({ where: { role: 'admin' }, orderBy: { createdAt: 'asc' } })
+      return {
+        token: signToken({ sub: admin?.id ?? 'bootstrap', email: admin?.email ?? config.auth.adminEmail, role: 'admin' }),
+        email: admin?.email ?? config.auth.adminEmail,
+        role: 'admin',
+      }
+    }
+    return reply.code(401).send({ error: 'invalid password' })
+  })
+
+  /* OIDC / SSO (public) */
+  app.get('/api/auth/oidc/config', async () => ({ enabled: oidcEnabled(), issuer: config.oidc.issuer || null }))
+  app.get('/api/auth/oidc/login', async (req, reply) => {
+    if (!oidcEnabled()) return reply.code(404).send({ error: 'OIDC not configured' })
+    try {
+      return reply.redirect(await oidcLoginUrl())
+    } catch (err) {
+      return reply.code(500).send({ error: String(err) })
+    }
+  })
+  app.get('/api/auth/oidc/callback', async (req, reply) => {
+    const q = req.query as any
+    try {
+      const { token } = await oidcCallback(String(q.code), String(q.state))
+      return reply.redirect(`${config.auth.dashboardUrl}/?sso_token=${encodeURIComponent(token)}`)
+    } catch (err) {
+      return reply.redirect(`${config.auth.dashboardUrl}/?sso_error=${encodeURIComponent(String(err))}`)
+    }
   })
 
   app.register(async (secured) => {
-    secured.addHook('preHandler', authAdmin)
+    secured.addHook('preHandler', authenticate)
+    // Generic audit trail for every mutating request.
+    secured.addHook('onResponse', async (req, reply) => {
+      if (req.method === 'GET') return
+      const user = (req as any).user as AuthUser | undefined
+      try {
+        await prisma.auditLog.create({
+          data: {
+            actor: user?.email ?? 'unknown',
+            role: user?.role ?? null,
+            action: `${req.method} ${req.url.split('?')[0]}`,
+            targetType: 'http',
+            targetId: req.url.split('?')[0],
+            detail: redact((req as any).body) as any,
+            ip: req.ip,
+            status: reply.statusCode,
+          },
+        })
+      } catch {
+        /* audit is best-effort */
+      }
+    })
+
+    secured.get('/api/me', async (req) => (req as any).user)
+
+    /* Users (admin only) */
+    secured.get('/api/users', async () =>
+      (await prisma.user.findMany({ orderBy: { createdAt: 'asc' } })).map(({ passwordHash, ...u }) => u),
+    )
+    secured.post('/api/users', async (req, reply) => {
+      const b = (req.body ?? {}) as any
+      if (!b.email || !b.password) return reply.code(400).send({ error: 'email and password required' })
+      const exists = await prisma.user.findUnique({ where: { email: b.email } })
+      if (exists) return reply.code(409).send({ error: 'email exists' })
+      const { passwordHash, ...u } = await prisma.user.create({
+        data: { email: b.email, name: b.name ?? null, role: b.role ?? 'viewer', provider: 'local', passwordHash: hashPassword(b.password) },
+      })
+      return reply.code(201).send(u)
+    })
+    secured.patch('/api/users/:id', async (req, reply) => {
+      const id = (req.params as any).id
+      const b = (req.body ?? {}) as any
+      const data: any = {}
+      if (b.role) data.role = b.role
+      if ('name' in b) data.name = b.name
+      if (b.password) data.passwordHash = hashPassword(b.password)
+      const { passwordHash, ...u } = await prisma.user.update({ where: { id }, data })
+      return u
+    })
+    secured.delete('/api/users/:id', async (req, reply) => {
+      const id = (req.params as any).id
+      const target = await prisma.user.findUnique({ where: { id } })
+      if (!target) return reply.code(404).send({ error: 'not found' })
+      if (target.role === 'admin') {
+        const admins = await prisma.user.count({ where: { role: 'admin' } })
+        if (admins <= 1) return reply.code(400).send({ error: 'cannot delete the last admin' })
+      }
+      await prisma.user.delete({ where: { id } })
+      return { ok: true }
+    })
+
+    /* Audit log */
+    secured.get('/api/audit', async (req) =>
+      prisma.auditLog.findMany({ orderBy: { createdAt: 'desc' }, take: Math.min(Number((req.query as any).limit ?? 200), 1000) }),
+    )
 
     secured.get('/api/overview', async () => {
-      const [employees, objectives, tasks, events, projects, nodes, alerts, schedules] = await Promise.all([
+      const [employees, objectives, tasks, events, projects, nodes, alerts, schedules, templates] = await Promise.all([
         prisma.employee.findMany({ orderBy: { createdAt: 'asc' } }),
         prisma.objective.findMany({ orderBy: { createdAt: 'desc' }, take: 20, include: { tasks: true } }),
         prisma.task.findMany({ orderBy: { createdAt: 'desc' }, take: 200 }),
@@ -38,8 +168,9 @@ export async function adminRoutes(app: FastifyInstance) {
         prisma.node.findMany({ include: { _count: { select: { employees: true } } }, orderBy: { createdAt: 'asc' } }),
         prisma.alert.findMany({ where: { acknowledged: false }, orderBy: { createdAt: 'desc' }, take: 30 }),
         prisma.schedule.findMany({ orderBy: { createdAt: 'asc' } }),
+        prisma.template.findMany({ orderBy: [{ kind: 'asc' }, { name: 'asc' }] }),
       ])
-      return { employees, objectives, tasks, events, projects, nodes, alerts, schedules }
+      return { employees, objectives, tasks, events, projects, nodes, alerts, schedules, templates }
     })
 
     /* Nodes (infrastructure / scale-out) */
@@ -69,6 +200,7 @@ export async function adminRoutes(app: FastifyInstance) {
           ctidMax: Number(b.ctidMax ?? 499),
           maxEmployees: Number(b.maxEmployees ?? 50),
           labels: (b.labels ?? []) as any,
+          gpuDevices: (b.gpuDevices ?? []) as any,
         },
       })
       await logEvent('node.registered', `Node "${node.name}" registered (${node.pveHost})`, {})
@@ -82,6 +214,7 @@ export async function adminRoutes(app: FastifyInstance) {
       }
       for (const k of ['ipStart', 'ipEnd', 'ctidBase', 'ctidMax', 'maxEmployees']) if (k in b) data[k] = Number(b[k])
       if ('labels' in b) data.labels = b.labels
+      if ('gpuDevices' in b) data.gpuDevices = b.gpuDevices
       return prisma.node.update({ where: { id: (req.params as any).id }, data })
     })
     secured.delete('/api/nodes/:id', async (req, reply) => {
@@ -129,6 +262,8 @@ export async function adminRoutes(app: FastifyInstance) {
       if ('skills' in body) data.skills = body.skills
       if ('config' in body) data.config = body.config
       if ('monthlyBudgetUsd' in body) data.monthlyBudgetUsd = body.monthlyBudgetUsd == null ? null : Number(body.monthlyBudgetUsd)
+      if ('gpu' in body) data.gpu = !!body.gpu
+      if ('instructions' in body) data.instructions = body.instructions
       return prisma.employee.update({ where: { id }, data })
     })
 
@@ -156,10 +291,14 @@ export async function adminRoutes(app: FastifyInstance) {
       if (!body.name) return reply.code(400).send({ error: 'name required' })
       const project = await prisma.project.upsert({
         where: { name: body.name },
-        update: { description: body.description, repoUrl: body.repoUrl },
-        create: { name: body.name, description: body.description, repoUrl: body.repoUrl },
+        update: { description: body.description, repoUrl: body.repoUrl, templateId: body.templateId ?? undefined },
+        create: { name: body.name, description: body.description, repoUrl: body.repoUrl, templateId: body.templateId ?? null },
       })
       await ensureProject(project.name)
+      if (body.templateId) {
+        const tpl = await prisma.template.findUnique({ where: { id: body.templateId } })
+        if (tpl?.kind === 'project') await seedFiles(project.name, (tpl.files as Record<string, string>) ?? {})
+      }
       await logEvent('project.created', `Project "${project.name}" ready`, {})
       return project
     })
@@ -404,6 +543,39 @@ export async function adminRoutes(app: FastifyInstance) {
       const obj = await runSchedule((req.params as any).id)
       if (!obj) return reply.code(404).send({ error: 'not found' })
       return { ok: true, objectiveId: obj.id }
+    })
+
+    /* Templates (role & project) */
+    secured.get('/api/templates', async (req) => {
+      const kind = (req.query as any).kind
+      return prisma.template.findMany({ where: kind ? { kind } : {}, orderBy: [{ kind: 'asc' }, { name: 'asc' }] })
+    })
+    secured.post('/api/templates', async (req, reply) => {
+      const b = (req.body ?? {}) as any
+      if (!b.name) return reply.code(400).send({ error: 'name required' })
+      const data = {
+        name: b.name,
+        kind: b.kind ?? 'role',
+        role: b.role ?? null,
+        description: b.description ?? null,
+        model: b.model ?? null,
+        instructions: b.instructions ?? null,
+        skills: (b.skills ?? []) as any,
+        files: (b.files ?? {}) as any,
+      }
+      return prisma.template.upsert({ where: { name: b.name }, update: data, create: data })
+    })
+    secured.delete('/api/templates/:id', async (req) => {
+      await prisma.template.delete({ where: { id: (req.params as any).id } })
+      return { ok: true }
+    })
+
+    /* Backups */
+    secured.get('/api/backups', async () => prisma.backup.findMany({ orderBy: { createdAt: 'desc' }, take: 100 }))
+    secured.post('/api/backup/run', async (req) => {
+      const target = ((req.body ?? {}) as any).target ?? 'all'
+      void runBackup(target)
+      return { ok: true, message: `backup started (${target})` }
     })
 
     /* Manual scheduler nudge */
