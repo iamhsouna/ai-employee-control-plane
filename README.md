@@ -51,6 +51,27 @@ Admin password lives in `control/.env` (`ADMIN_PASSWORD`). Change it there and r
 
 ---
 
+## Quick install (fresh Proxmox)
+
+On a bare Proxmox VE host (as root), one line — clones the repo and runs the installer, which
+creates `vmbr1`+NAT, the control-plane LXC (Docker + Postgres + Redis + API + dashboard), the
+golden worker image, and starts the stack:
+
+```bash
+GITHUB_TOKEN=<your-PAT> bash -c 'git clone -q https://x-access-token:$GITHUB_TOKEN@github.com/iamhsouna/ai-employee-control-plane.git /root/aie && bash /root/aie/infra/install.sh'
+```
+
+From an existing clone instead:
+
+```bash
+sudo bash infra/install.sh
+```
+
+The installer is **idempotent** (safe to re-run; it preserves `control/.env`) and finishes by
+printing the dashboard URL and admin password. Override defaults with env vars: `ADMIN_PASSWORD`,
+`CP_LAN_IP`, `CP_INT_IP`, `LAN_BRIDGE`, `INT_BRIDGE`, `STORAGE`, `CP_CTID`, `GOLDEN_CTID`,
+`WORKER_CT_BASE`, `GITHUB_TOKEN`, `GITHUB_OWNER`.
+
 ## Architecture
 
 ```
@@ -95,7 +116,9 @@ into the control plane at `/srv/workspaces` and into every worker at `/workspace
 project initializes the repo with an initial commit. Every completed task is committed by the
 worker that ran it (`work: <task title>`), so the fleet's output accumulates in one reviewable
 history. The dashboard **Projects** tab lets you browse the file tree, read any file, and inspect
-per-commit diffs. Endpoints: `GET /api/projects/:id/{tree,file,log,diff}`.
+per-commit diffs. Endpoints: `GET /api/projects/:id/{tree,file,log,diff}`. In the **Command center**,
+pick a project before dispatching so the objective's deliverables land in that project (and
+auto-push on completion); otherwise it runs in the shared `scratch` workspace.
 
 ### Remote sync
 
@@ -196,8 +219,8 @@ storage.
 
 ```
 infra/     host-networking.sh (vmbr1+NAT), create-controlplane.sh, create-worker-template.sh,
-           pve.conf, lib.sh, keys/
-control/   docker-compose.yml, .env, api/ (Fastify + Prisma + orchestrator)
+           install.sh (fresh-host installer), pve.conf, lib.sh, keys/
+control/   docker-compose.yml, .env, dex/ (test OIDC provider), api/ (Fastify + Prisma + orchestrator)
 worker/    runtime.mjs, ai-employee.service
 dashboard/ Vite + React + Tailwind SPA (nginx)
 docs/      (this file lives at repo root)

@@ -788,6 +788,7 @@ export default function App() {
   const [live, setLive] = useState<Ev[]>([])
   const [wsState, setWsState] = useState<'connecting' | 'open' | 'closed'>('connecting')
   const [prompt, setPrompt] = useState('')
+  const [objProject, setObjProject] = useState('')
   const [selected, setSelected] = useState<Objective | null>(null)
   const [selectedEmp, setSelectedEmp] = useState<Employee | null>(null)
   const [submitting, setSubmitting] = useState(false)
@@ -924,7 +925,7 @@ export default function App() {
     if (!prompt.trim()) return
     setSubmitting(true)
     try {
-      const o = await api('/objectives', { method: 'POST', body: JSON.stringify({ prompt }) })
+      const o = await api('/objectives', { method: 'POST', body: JSON.stringify({ prompt, projectId: objProject || null }) })
       setPrompt('')
       await refresh()
       setSelected(await api(`/objectives/${o.id}`))
@@ -1121,6 +1122,22 @@ export default function App() {
           <div className="space-y-5">
             <div className="card scanlines relative p-5">
               <div className="mb-2 text-[11px] font-mono uppercase tracking-widest text-slate-500">give the CEO an objective</div>
+              <div className="mb-3 flex flex-wrap items-center gap-2">
+                <span className="text-[10px] font-mono uppercase tracking-widest text-slate-500">project</span>
+                <select
+                  value={objProject}
+                  onChange={(e) => setObjProject(e.target.value)}
+                  className="rounded border border-edge bg-ink px-2 py-1 text-sm outline-none focus:border-neon"
+                >
+                  <option value="">scratch (no project)</option>
+                  {projects.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+                {objProject && <span className="text-[11px] text-emerald-300/70">runs in this project · auto-push on completion</span>}
+              </div>
               <div className="flex gap-3">
                 <input
                   value={prompt}
