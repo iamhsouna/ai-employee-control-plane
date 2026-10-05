@@ -117,6 +117,20 @@ interface Stat {
   cost: number
   tokens: number
 }
+interface Schedule {
+  id: string
+  name: string
+  prompt: string
+  cron: string
+  description?: string
+  projectId?: string | null
+  enabled: boolean
+  runs: number
+  lastRunAt?: string | null
+  nextRunAt?: string | null
+  lastObjectiveId?: string | null
+  createdAt: string
+}
 interface TreeNode {
   name: string
   path: string
@@ -506,16 +520,67 @@ function NodeForm({ onCreate }: { onCreate: (p: any) => void }) {
   )
 }
 
+/* ------------------------------ schedule form ----------------------------- */
+function ScheduleForm({ projects, onCreate }: { projects: Project[]; onCreate: (p: any) => void }) {
+  const [name, setName] = useState('')
+  const [prompt, setPrompt] = useState('')
+  const [cron, setCron] = useState('0 9 * * 1-5')
+  const [projectId, setProjectId] = useState('')
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault()
+        if (!name || !prompt || !cron) return
+        onCreate({ name, prompt, cron, projectId: projectId || null })
+        setName('')
+        setPrompt('')
+      }}
+      className="card space-y-3 p-4"
+    >
+      <div className="grid gap-3 sm:grid-cols-3">
+        <label className="flex flex-col gap-1">
+          <span className="text-[10px] font-mono uppercase text-slate-500">name</span>
+          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="nightly triage" className="rounded border border-edge bg-ink px-2 py-1.5 text-sm outline-none focus:border-neon" />
+        </label>
+        <label className="flex flex-col gap-1">
+          <span className="text-[10px] font-mono uppercase text-slate-500">cron (min hr dom mon dow)</span>
+          <input value={cron} onChange={(e) => setCron(e.target.value)} className="rounded border border-edge bg-ink px-2 py-1.5 font-mono text-sm outline-none focus:border-neon" />
+        </label>
+        <label className="flex flex-col gap-1">
+          <span className="text-[10px] font-mono uppercase text-slate-500">project</span>
+          <select value={projectId} onChange={(e) => setProjectId(e.target.value)} className="rounded border border-edge bg-ink px-2 py-1.5 text-sm outline-none focus:border-neon">
+            <option value="">scratch</option>
+            {projects.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      <label className="flex flex-col gap-1">
+        <span className="text-[10px] font-mono uppercase text-slate-500">objective prompt</span>
+        <textarea value={prompt} onChange={(e) => setPrompt(e.target.value)} rows={2} placeholder="Build X…" className="w-full rounded border border-edge bg-ink px-3 py-2 text-sm outline-none focus:border-neon" />
+      </label>
+      <div className="flex flex-wrap items-center gap-3">
+        <button className="rounded-lg border border-violet/50 bg-violet/10 px-4 py-2 text-sm text-violet-200 hover:bg-violet/20">+ Create schedule</button>
+        <span className="text-[11px] text-slate-500">e.g. "0 9 * * 1-5" = weekdays 09:00 · "*/30 * * * *" = every 30 min</span>
+      </div>
+    </form>
+  )
+}
+
 /* ---------------------------------- app ----------------------------------- */
 export default function App() {
   const [authed, setAuthed] = useState(!!getToken())
-  const [tab, setTab] = useState<'command' | 'fleet' | 'projects' | 'nodes' | 'usage' | 'activity'>('command')
+  const [tab, setTab] = useState<'command' | 'fleet' | 'projects' | 'schedules' | 'nodes' | 'usage' | 'activity'>('command')
   const [employees, setEmployees] = useState<Employee[]>([])
   const [objectives, setObjectives] = useState<Objective[]>([])
   const [tasks, setTasks] = useState<Task[]>([])
   const [events, setEvents] = useState<Ev[]>([])
   const [projects, setProjects] = useState<Project[]>([])
   const [nodes, setNodes] = useState<NodeInfo[]>([])
+  const [schedules, setSchedules] = useState<Schedule[]>([])
   const [alerts, setAlerts] = useState<Alert[]>([])
   const [showAlerts, setShowAlerts] = useState(false)
   const [usage, setUsage] = useState<UsageSummary | null>(null)
@@ -545,6 +610,7 @@ export default function App() {
       setProjects(o.projects || [])
       setNodes(o.nodes || [])
       setAlerts(o.alerts || [])
+      setSchedules(o.schedules || [])
     } catch {
       /* ignore */
     }
@@ -709,6 +775,23 @@ export default function App() {
     await api(`/employees/${selectedEmp.id}/chat`, { method: 'POST', body: JSON.stringify({ text }) })
     setMessages(await api(`/employees/${selectedEmp.id}/messages`))
   }
+  const createSchedule = async (payload: any) => {
+    await api('/schedules', { method: 'POST', body: JSON.stringify(payload) })
+    await refresh()
+  }
+  const toggleSchedule = async (id: string, enabled: boolean) => {
+    await api(`/schedules/${id}`, { method: 'PATCH', body: JSON.stringify({ enabled }) })
+    await refresh()
+  }
+  const runScheduleNow = async (id: string) => {
+    await api(`/schedules/${id}/run`, { method: 'POST' })
+    await refresh()
+  }
+  const deleteSchedule = async (id: string) => {
+    if (!confirm('Delete this schedule?')) return
+    await api(`/schedules/${id}`, { method: 'DELETE' })
+    await refresh()
+  }
 
   if (!authed) return <Login onDone={() => setAuthed(true)} />
 
@@ -760,7 +843,7 @@ export default function App() {
 
       {/* tabs */}
       <div className="mb-4 flex gap-2">
-        {(['command', 'fleet', 'projects', 'nodes', 'usage', 'activity'] as const).map((t) => (
+        {(['command', 'fleet', 'projects', 'schedules', 'nodes', 'usage', 'activity'] as const).map((t) => (
           <button
             key={t}
             onClick={() => setTab(t)}
@@ -861,6 +944,43 @@ export default function App() {
             {projects.length === 0 && (
               <div className="card p-6 text-sm text-slate-500">No projects yet. Create one so every employee shares one git-backed repository.</div>
             )}
+          </div>
+        </div>
+      )}
+
+      {tab === 'schedules' && (
+        <div className="space-y-5">
+          <ScheduleForm projects={projects} onCreate={createSchedule} />
+          <div className="space-y-2">
+            {schedules.length === 0 && (
+              <div className="card p-6 text-sm text-slate-500">No schedules yet. Create one to run an objective on a recurring basis.</div>
+            )}
+            {schedules.map((s) => (
+              <div key={s.id} className="card flex flex-wrap items-center gap-4 p-4">
+                <div className="min-w-[180px] flex-1">
+                  <div className="flex items-center gap-2">
+                    <span className="font-semibold text-slate-100">{s.name}</span>
+                    <Badge text={s.enabled ? 'enabled' : 'paused'} cls={s.enabled ? STATE_COLORS.online : STATE_COLORS.offline} />
+                  </div>
+                  <div className="mt-0.5 truncate text-[11px] text-slate-500">{s.prompt}</div>
+                </div>
+                <div className="font-mono text-[11px] text-slate-400">
+                  <div>
+                    {s.cron} <span className="text-slate-600">· {s.description}</span>
+                  </div>
+                  <div className="text-slate-600">
+                    runs {s.runs} · next {s.nextRunAt ? s.nextRunAt.slice(0, 16).replace('T', ' ') : '—'}
+                  </div>
+                </div>
+                <div className="flex gap-2">
+                  <button onClick={() => runScheduleNow(s.id)} className="rounded border border-edge px-2 py-1 text-[11px] text-slate-300 hover:border-neon/40 hover:text-neon">run now</button>
+                  <button onClick={() => toggleSchedule(s.id, !s.enabled)} className="rounded border border-edge px-2 py-1 text-[11px] text-slate-300 hover:border-violet/40 hover:text-violet-300">
+                    {s.enabled ? 'pause' : 'resume'}
+                  </button>
+                  <button onClick={() => deleteSchedule(s.id)} className="rounded border border-edge px-2 py-1 text-[11px] text-slate-300 hover:border-rose-400/50 hover:text-rose-300">✕</button>
+                </div>
+              </div>
+            ))}
           </div>
         </div>
       )}

@@ -30,6 +30,7 @@ retries failures, and writes a final report.
 | **Budgets** with enforcement (dispatch pauses when over budget) | ✅ |
 | **Alerts** engine + optional webhook + dashboard panel | ✅ |
 | **Direct chat** with any employee + per-employee performance stats | ✅ |
+| **Scheduled/recurring objectives** (cron) with overlap protection | ✅ |
 
 ---
 
@@ -140,6 +141,15 @@ compatible) via `ALERT_WEBHOOK_URL`. Endpoints: `GET /api/usage`, `GET /api/stat
 employee's thread (`GET /api/employees/:id/messages`). The employee drawer shows the conversation
 plus lifetime stats. Useful for quick questions, spot checks, or nudging an employee.
 
+### Scheduled / recurring objectives
+
+A **Schedule** stores `{name, prompt, cron, project, enabled}`. The control plane evaluates due
+schedules every 30s and launches an objective from the prompt (into the chosen project). Standard
+5-field cron is supported (`*`, ranges, lists, steps), with descriptions like *"weekdays at 09:00"*.
+If the previous run is still in flight, the schedule **defers instead of piling up**. The dashboard
+**Schedules** tab lets you create, pause/resume, run now, and delete them;
+`GET/POST /api/schedules`, `PATCH/DELETE /api/schedules/:id`, `POST /api/schedules/:id/run`.
+
 ---
 
 ## Repository layout
@@ -195,4 +205,3 @@ Avoid `opencode/mimo-*` models — they return server errors.
 
 - OIDC/RBAC, audit log, per-task approval gates
 - GPU passthrough for future nodes; PBS backups of the control plane
-- Scheduled/recurring objectives (cron) and per-role project templates

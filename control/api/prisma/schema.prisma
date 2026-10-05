@@ -71,6 +71,7 @@ model Project {
   objectives  Objective[]
   tasks       Task[]
   usage       Usage[]
+  schedules   Schedule[]
 }
 
 model Objective {
@@ -187,4 +188,22 @@ model Setting {
   key       String   @id
   value     Json
   updatedAt DateTime @updatedAt
+}
+
+model Schedule {
+  id              String    @id @default(cuid())
+  name            String
+  prompt          String
+  cron            String
+  projectId       String?
+  project         Project?  @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  enabled         Boolean   @default(true)
+  runs            Int       @default(0)
+  lastRunAt       DateTime?
+  nextRunAt       DateTime?
+  lastObjectiveId String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@index([enabled, nextRunAt])
 }

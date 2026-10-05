@@ -7,6 +7,8 @@ import { createChat, createObjective, logEvent, pushProjectById, tick } from './
 import { ensureProject, gitLog, gitShow, listTree, readProjectFile } from './git.js'
 import { usageSummary } from './metering.js'
 import { getSettings, setSettings } from './settings.js'
+import { isValidCron, nextRun, describeCron } from './cron.js'
+import { runSchedule } from './schedules.js'
 
 async function authAdmin(req: FastifyRequest, reply: FastifyReply) {
   if (!verifyAdmin(bearer(req.headers.authorization))) {
@@ -27,7 +29,7 @@ export async function adminRoutes(app: FastifyInstance) {
     secured.addHook('preHandler', authAdmin)
 
     secured.get('/api/overview', async () => {
-      const [employees, objectives, tasks, events, projects, nodes, alerts] = await Promise.all([
+      const [employees, objectives, tasks, events, projects, nodes, alerts, schedules] = await Promise.all([
         prisma.employee.findMany({ orderBy: { createdAt: 'asc' } }),
         prisma.objective.findMany({ orderBy: { createdAt: 'desc' }, take: 20, include: { tasks: true } }),
         prisma.task.findMany({ orderBy: { createdAt: 'desc' }, take: 200 }),
@@ -35,8 +37,9 @@ export async function adminRoutes(app: FastifyInstance) {
         prisma.project.findMany({ orderBy: { createdAt: 'asc' } }),
         prisma.node.findMany({ include: { _count: { select: { employees: true } } }, orderBy: { createdAt: 'asc' } }),
         prisma.alert.findMany({ where: { acknowledged: false }, orderBy: { createdAt: 'desc' }, take: 30 }),
+        prisma.schedule.findMany({ orderBy: { createdAt: 'asc' } }),
       ])
-      return { employees, objectives, tasks, events, projects, nodes, alerts }
+      return { employees, objectives, tasks, events, projects, nodes, alerts, schedules }
     })
 
     /* Nodes (infrastructure / scale-out) */
@@ -353,6 +356,54 @@ export async function adminRoutes(app: FastifyInstance) {
           tokens: (u?.inputTokens ?? 0) + (u?.outputTokens ?? 0) + (u?.reasoningTokens ?? 0),
         }
       })
+    })
+
+    /* Schedules (recurring objectives) */
+    secured.get('/api/schedules', async () =>
+      (await prisma.schedule.findMany({ orderBy: { createdAt: 'asc' } })).map((s) => ({ ...s, description: describeCron(s.cron) })),
+    )
+    secured.post('/api/schedules', async (req, reply) => {
+      const b = (req.body ?? {}) as any
+      if (!b.name || !b.prompt || !b.cron) return reply.code(400).send({ error: 'name, prompt and cron are required' })
+      if (!isValidCron(b.cron)) return reply.code(400).send({ error: 'invalid cron expression' })
+      const s = await prisma.schedule.create({
+        data: {
+          name: b.name,
+          prompt: b.prompt,
+          cron: b.cron,
+          projectId: b.projectId ?? null,
+          enabled: b.enabled ?? true,
+          nextRunAt: nextRun(b.cron, new Date()),
+        },
+      })
+      await logEvent('schedule.created', `Schedule "${s.name}" created (${s.cron})`, {})
+      return reply.code(201).send(s)
+    })
+    secured.patch('/api/schedules/:id', async (req, reply) => {
+      const id = (req.params as any).id
+      const b = (req.body ?? {}) as any
+      const cur = await prisma.schedule.findUnique({ where: { id } })
+      if (!cur) return reply.code(404).send({ error: 'not found' })
+      const data: any = {}
+      for (const k of ['name', 'prompt']) if (k in b) data[k] = b[k]
+      if ('projectId' in b) data.projectId = b.projectId ?? null
+      if ('enabled' in b) data.enabled = !!b.enabled
+      if ('cron' in b) {
+        if (!isValidCron(b.cron)) return reply.code(400).send({ error: 'invalid cron expression' })
+        data.cron = b.cron
+      }
+      const cron = data.cron ?? cur.cron
+      data.nextRunAt = nextRun(cron, new Date())
+      return prisma.schedule.update({ where: { id }, data })
+    })
+    secured.delete('/api/schedules/:id', async (req) => {
+      await prisma.schedule.delete({ where: { id: (req.params as any).id } })
+      return { ok: true }
+    })
+    secured.post('/api/schedules/:id/run', async (req, reply) => {
+      const obj = await runSchedule((req.params as any).id)
+      if (!obj) return reply.code(404).send({ error: 'not found' })
+      return { ok: true, objectiveId: obj.id }
     })
 
     /* Manual scheduler nudge */
