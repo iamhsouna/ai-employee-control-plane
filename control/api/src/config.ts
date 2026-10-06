@@ -37,6 +37,9 @@ export const config = {
       .filter(Boolean),
     defaultRole: process.env.OIDC_DEFAULT_ROLE ?? 'operator',
   },
+  sandbox: {
+    url: process.env.SANDBOX_URL ?? '',
+  },
   backup: {
     dir: process.env.BACKUP_DIR ?? '/backups',
     storage: process.env.BACKUP_STORAGE ?? 'local',

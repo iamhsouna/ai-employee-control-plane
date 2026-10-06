@@ -785,6 +785,20 @@ function ProjectWorkspace({
   const [busy, setBusy] = useState(false)
   const [objPrompt, setObjPrompt] = useState('')
   const [previewPath, setPreviewPath] = useState('index.html')
+  const [previewMode, setPreviewMode] = useState<'static' | 'app'>('static')
+  const [apps, setApps] = useState<any[]>([])
+  const [appLogs, setAppLogs] = useState<string[]>([])
+  const [appCmd, setAppCmd] = useState('python3 -m http.server $PORT')
+  const [appPort, setAppPort] = useState('5173')
+  const [appBusy, setAppBusy] = useState(false)
+
+  const loadApps = () =>
+    api(`/projects/${project.id}/apps`)
+      .then((r) => {
+        setApps(r.apps || [])
+        setAppLogs(r.logs || [])
+      })
+      .catch(() => {})
 
   const loadTree = () => api(`/projects/${project.id}/tree`).then((t) => setTree(t.nodes || [])).catch(() => {})
   const loadStatus = () => api(`/projects/${project.id}/status`).then(setStatus).catch(() => {})
@@ -802,6 +816,14 @@ function ProjectWorkspace({
   useEffect(() => {
     if (tab !== 'chat') return
     const iv = setInterval(() => void loadMessages(), 4000)
+    return () => clearInterval(iv)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, project.id])
+
+  useEffect(() => {
+    if (tab !== 'preview') return
+    void loadApps()
+    const iv = setInterval(() => void loadApps(), 5000)
     return () => clearInterval(iv)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, project.id])
@@ -865,6 +887,21 @@ function ProjectWorkspace({
   const showDiff = async (h: string) => {
     setTab('git')
     setDiff((await api(`/projects/${project.id}/diff?hash=${h}`)).diff)
+  }
+  const startApp = async () => {
+    if (!appCmd.trim() || appBusy) return
+    setAppBusy(true)
+    try {
+      await api(`/projects/${project.id}/run`, { method: 'POST', body: JSON.stringify({ cmd: appCmd, port: Number(appPort) || 5173 }) })
+      setPreviewMode('app')
+      setTimeout(() => void loadApps(), 1500)
+    } finally {
+      setAppBusy(false)
+    }
+  }
+  const stopApp = async () => {
+    await api(`/projects/${project.id}/stop`, { method: 'POST' })
+    void loadApps()
   }
   const dispatchObj = async () => {
     if (!objPrompt.trim() || busy) return
@@ -1008,11 +1045,61 @@ function ProjectWorkspace({
 
           {tab === 'preview' && (
             <div className="flex min-h-0 flex-1 flex-col p-4">
-              <div className="mb-2 flex items-center gap-2">
-                <input value={previewPath} onChange={(e) => setPreviewPath(e.target.value)} className="flex-1 rounded border border-edge bg-ink px-2 py-1 font-mono text-[12px] outline-none focus:border-neon" />
-                <a href={`/api/projects/${project.id}/preview/${previewPath}`} target="_blank" rel="noreferrer" className="rounded border border-edge px-3 py-1 text-[12px] text-slate-300 hover:text-neon">open ↗</a>
+              <div className="mb-2 flex flex-wrap items-center gap-2">
+                {(['static', 'app'] as const).map((m) => (
+                  <button
+                    key={m}
+                    onClick={() => setPreviewMode(m)}
+                    className={`rounded px-3 py-1 text-[12px] ${previewMode === m ? 'bg-neon/10 text-neon' : 'text-slate-400 hover:text-slate-200'}`}
+                  >
+                    {m === 'static' ? 'Static files' : 'Dev server'}
+                  </button>
+                ))}
+                <div className="ml-auto flex items-center gap-2">
+                  {previewMode === 'static' ? (
+                    <>
+                      <input value={previewPath} onChange={(e) => setPreviewPath(e.target.value)} className="w-56 rounded border border-edge bg-ink px-2 py-1 font-mono text-[12px] outline-none focus:border-neon" />
+                      <a href={`/api/projects/${project.id}/preview/${previewPath}`} target="_blank" rel="noreferrer" className="rounded border border-edge px-3 py-1 text-[12px] text-slate-300 hover:text-neon">open ↗</a>
+                    </>
+                  ) : (
+                    <a href={`/api/projects/${project.id}/app/`} target="_blank" rel="noreferrer" className="rounded border border-edge px-3 py-1 text-[12px] text-slate-300 hover:text-neon">open ↗</a>
+                  )}
+                </div>
               </div>
-              <iframe title="preview" src={`/api/projects/${project.id}/preview/${previewPath}`} className="min-h-0 flex-1 rounded border border-edge bg-white" />
+
+              {previewMode === 'app' && (
+                <div className="mb-2 flex flex-wrap items-center gap-2">
+                  <input value={appCmd} onChange={(e) => setAppCmd(e.target.value)} placeholder="command that serves on $PORT" className="flex-1 rounded border border-edge bg-ink px-2 py-1 font-mono text-[12px] outline-none focus:border-neon" />
+                  <input value={appPort} onChange={(e) => setAppPort(e.target.value)} className="w-20 rounded border border-edge bg-ink px-2 py-1 font-mono text-[12px] outline-none focus:border-neon" />
+                  {apps.some((a) => !a.exited) ? (
+                    <button onClick={stopApp} className="rounded border border-rose-400/50 bg-rose-400/10 px-3 py-1 text-[12px] text-rose-300 hover:bg-rose-400/20">Stop</button>
+                  ) : (
+                    <button disabled={appBusy} onClick={startApp} className="rounded border border-neon/50 bg-neon/10 px-3 py-1 text-[12px] text-neon hover:bg-neon/20 disabled:opacity-40">Start</button>
+                  )}
+                  <span className={`text-[11px] font-mono ${apps.some((a) => !a.exited) ? 'text-emerald-300' : 'text-slate-500'}`}>
+                    {apps.some((a) => !a.exited) ? `running :${apps.find((a) => !a.exited)?.port}` : 'stopped'}
+                  </span>
+                </div>
+              )}
+
+              {previewMode === 'static' ? (
+                <iframe title="preview" src={`/api/projects/${project.id}/preview/${previewPath}`} className="min-h-0 flex-1 rounded border border-edge bg-white" />
+              ) : apps.some((a) => !a.exited) ? (
+                <iframe title="app" src={`/api/projects/${project.id}/app/`} className="min-h-0 flex-1 rounded border border-edge bg-white" />
+              ) : (
+                <div className="min-h-0 flex-1 overflow-auto rounded border border-edge bg-black/50 p-3 font-mono text-[11px] text-slate-400">
+                  {appLogs.length
+                    ? appLogs.join('\n')
+                    : 'Start a dev server. The command should listen on $PORT, e.g.\n  npm run dev -- --host 0.0.0.0 --port $PORT\n  python3 -m http.server $PORT'}
+                </div>
+              )}
+
+              {previewMode === 'app' && apps.some((a) => !a.exited) && appLogs.length > 0 && (
+                <details className="mt-2">
+                  <summary className="cursor-pointer text-[11px] font-mono text-slate-500">dev server logs</summary>
+                  <pre className="mt-1 max-h-40 overflow-auto rounded border border-edge bg-black/50 p-2 text-[11px] text-slate-400">{appLogs.slice(-60).join('\n')}</pre>
+                </details>
+              )}
             </div>
           )}
 

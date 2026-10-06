@@ -8,7 +8,7 @@ import { bearer, hashPassword, signToken, verifyLocal, verifyToken, type AuthUse
 import { config } from './config.js'
 import { createEmployee, destroyEmployee, pveClientFor, recycleEmployee } from './provisioner.js'
 import { createChat, createObjective, logEvent, pushProjectById, tick } from './orchestrator.js'
-import { ensureProject, gitLog, gitShow, listTree, readProjectFile, seedFiles, projectDir, safeJoin, commitAll } from './git.js'
+import { ensureProject, gitLog, gitShow, listTree, readProjectFile, seedFiles, projectDir, safeJoin, commitAll, projectSlug } from './git.js'
 import { usageSummary } from './metering.js'
 import { getSettings, setSettings } from './settings.js'
 import { isValidCron, nextRun, describeCron } from './cron.js'
@@ -493,16 +493,20 @@ export async function adminRoutes(app: FastifyInstance) {
       if (!p) return reply.code(404).send({ error: 'not found' })
       const cmd = String(((req.body ?? {}) as any).cmd ?? '').trim()
       if (!cmd) return reply.code(400).send({ error: 'cmd required' })
+      // Prefer the isolated sandbox container when configured.
+      if (config.sandbox.url) {
+        const r = await fetch(`${config.sandbox.url}/exec`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ project: p.name, cmd }),
+        })
+        return reply.code(r.status).send(await r.json())
+      }
       const dir = projectDir(p.name)
       fs.mkdirSync(dir, { recursive: true })
       const started = Date.now()
       try {
-        const { stdout, stderr } = await execShell(cmd, {
-          cwd: dir,
-          timeout: 60_000,
-          maxBuffer: 4 * 1024 * 1024,
-          shell: '/bin/bash',
-        })
+        const { stdout, stderr } = await execShell(cmd, { cwd: dir, timeout: 60_000, maxBuffer: 4 * 1024 * 1024, shell: '/bin/bash' })
         return { ok: true, code: 0, stdout, stderr, ms: Date.now() - started }
       } catch (err: any) {
         return {
@@ -515,12 +519,100 @@ export async function adminRoutes(app: FastifyInstance) {
       }
     })
 
+    /* Dev servers (run in the sandbox, proxied here with HMR/WebSocket support) */
+    const sandboxFetch = async (pathname: string, init?: RequestInit) => {
+      if (!config.sandbox.url) throw new Error('sandbox not configured (set SANDBOX_URL)')
+      const r = await fetch(`${config.sandbox.url}${pathname}`, init)
+      return { status: r.status, body: await r.json().catch(() => ({})) }
+    }
+
+    secured.post('/api/projects/:id/run', async (req, reply) => {
+      const p = await prisma.project.findUnique({ where: { id: (req.params as any).id } })
+      if (!p) return reply.code(404).send({ error: 'not found' })
+      const b = (req.body ?? {}) as any
+      try {
+        const r = await sandboxFetch('/run', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ project: p.name, cmd: b.cmd, port: b.port ? Number(b.port) : undefined }),
+        })
+        await logEvent('project.app.start', `Dev server started for "${p.name}"`, { data: { projectId: p.id, ...(r.body as Record<string, unknown>) } })
+        return reply.code(r.status).send(r.body)
+      } catch (err) {
+        return reply.code(503).send({ error: String(err) })
+      }
+    })
+
+    secured.post('/api/projects/:id/stop', async (req, reply) => {
+      const p = await prisma.project.findUnique({ where: { id: (req.params as any).id } })
+      if (!p) return reply.code(404).send({ error: 'not found' })
+      try {
+        const r = await sandboxFetch('/stop', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ project: p.name }),
+        })
+        await logEvent('project.app.stop', `Dev server stopped for "${p.name}"`, { data: { projectId: p.id } })
+        return reply.code(r.status).send(r.body)
+      } catch (err) {
+        return reply.code(503).send({ error: String(err) })
+      }
+    })
+
+    secured.get('/api/projects/:id/apps', async (req, reply) => {
+      const p = await prisma.project.findUnique({ where: { id: (req.params as any).id } })
+      if (!p) return reply.code(404).send({ error: 'not found' })
+      try {
+        const r = await sandboxFetch('/apps')
+        const appsList = (Array.isArray(r.body) ? r.body : []).filter((a: any) => a.project === projectSlug(p.name))
+        const logs = await sandboxFetch(`/logs?project=${encodeURIComponent(projectSlug(p.name))}`)
+        return { apps: appsList, logs: (logs.body as any)?.logs ?? [] }
+      } catch (err) {
+        return { apps: [], logs: [], error: String(err) }
+      }
+    })
+
+    // Reverse-proxy to the project's dev server (HTTP). WebSocket HMR is handled in index.ts.
+    const appProxy = async (req: FastifyRequest, reply: FastifyReply) => {
+      const p = await prisma.project.findUnique({ where: { id: (req.params as any).id } })
+      if (!p) return reply.code(404).send({ error: 'not found' })
+      if (!config.sandbox.url) return reply.code(503).send({ error: 'sandbox not configured' })
+      const rest = ((req.params as any)['*'] as string) || ''
+      const qs = req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : ''
+      const method = req.method
+      try {
+        const r = await fetch(`${config.sandbox.url}/proxy/${projectSlug(p.name)}/${rest}${qs}`, {
+          method,
+          headers: { 'content-type': (req.headers['content-type'] as string) || 'application/json' },
+          body: method === 'GET' || method === 'HEAD' ? undefined : JSON.stringify(req.body ?? {}),
+        })
+        reply.code(r.status)
+        reply.header('content-type', r.headers.get('content-type') || 'application/octet-stream')
+        return reply.send(Buffer.from(await r.arrayBuffer()))
+      } catch (err) {
+        return reply.code(502).send({ error: `dev server unreachable: ${String(err)}` })
+      }
+    }
+    secured.get('/api/projects/:id/app', appProxy)
+    secured.get('/api/projects/:id/app/*', appProxy)
+    secured.post('/api/projects/:id/app', appProxy)
+    secured.post('/api/projects/:id/app/*', appProxy)
+
     // Serve project files as a live preview (relative asset paths work).
     secured.get('/api/projects/:id/preview/*', async (req, reply) => {
       const p = await prisma.project.findUnique({ where: { id: (req.params as any).id } })
       if (!p) return reply.code(404).send('not found')
       let rel = ((req.params as any)['*'] as string) || ''
       if (!rel || rel.endsWith('/')) rel += 'index.html'
+      if (config.sandbox.url) {
+        try {
+          const r = await fetch(`${config.sandbox.url}/static/${projectSlug(p.name)}/${rel}`)
+          reply.code(r.status).header('content-type', r.headers.get('content-type') || 'application/octet-stream')
+          return reply.send(Buffer.from(await r.arrayBuffer()))
+        } catch (err) {
+          return reply.code(502).send(`sandbox unreachable: ${String(err)}`)
+        }
+      }
       try {
         const abs = safeJoin(p.name, rel)
         if (!fs.existsSync(abs) || fs.statSync(abs).isDirectory()) return reply.code(404).send('not found')

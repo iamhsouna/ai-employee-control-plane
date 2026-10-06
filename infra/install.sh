@@ -31,6 +31,8 @@ WORKER_CT_BASE="${WORKER_CT_BASE:-220}"
 INT_BRIDGE="${INT_BRIDGE:-vmbr1}"
 INT_HOST_IP="10.10.0.1"
 CP_INT_IP="${CP_INT_IP:-10.10.0.10}"
+SB_CTID="${SB_CTID:-205}"
+SB_IP="${SB_IP:-10.10.0.5}"
 STORAGE="${STORAGE:-local-lvm}"
 
 HOSTIP="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src"){print $(i+1); exit}}')"
@@ -201,6 +203,9 @@ EOF
   chmod 600 /root/aie-secrets/control.env
 fi
 
+# Ensure the sandbox URL is configured (append if missing).
+grep -q '^SANDBOX_URL=' /root/aie-secrets/control.env || echo "SANDBOX_URL=http://$SB_IP:7000" >>/root/aie-secrets/control.env
+
 # ---------------------------------------------------------------- ship the app
 LOG "Copying control plane + dashboard into CT $CP_CTID"
 tar -cz --exclude=control/.env --exclude=node_modules --exclude=dist -C "$REPO" control dashboard | pct exec "$CP_CTID" -- bash -lc 'mkdir -p /opt/aie && tar -xz -C /opt/aie'
@@ -250,6 +255,36 @@ else
   pct template "$GOLDEN_CTID"
   pct set "$GOLDEN_CTID" -features nesting=1,keyctl=1,mount=nfs
 fi
+
+# ---------------------------------------------------------------- sandbox container
+LOG "Building the project sandbox (CT $SB_CTID)"
+SB_TEMPLATE_OK=0
+if pct status "$SB_CTID" >/dev/null 2>&1; then
+  echo "  sandbox CT $SB_CTID already exists — reusing"
+  SB_TEMPLATE_OK=1
+else
+  pct create "$SB_CTID" "$TEMPLATE" \
+    --hostname aie-sandbox \
+    --cores 2 --memory 2048 --swap 512 \
+    --rootfs "$STORAGE:12" \
+    --net0 name=eth0,bridge="$INT_BRIDGE",ip=$SB_IP/24,gw=$INT_HOST_IP \
+    --nameserver 1.1.1.1 \
+    --features nesting=1,keyctl=1 \
+    --unprivileged 1 --onboot 1 \
+    --ssh-public-keys "$SECRETS_DIR/id_ed25519.pub"
+fi
+pct set "$SB_CTID" -mp0 /srv/aie-workspaces,mp=/srv/workspaces
+pct start "$SB_CTID" 2>/dev/null || true
+for _ in $(seq 1 45); do pct exec "$SB_CTID" -- ip -4 addr show eth0 2>/dev/null | grep -q "$SB_IP" && break; sleep 2; done
+pct exec "$SB_CTID" -- bash -lc '
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update -qq
+  apt-get install -y -qq nodejs npm git curl ca-certificates python3 python3-pip python3-venv build-essential unzip jq >/dev/null 2>&1
+  node -v; python3 --version'
+pct exec "$SB_CTID" -- bash -lc 'mkdir -p /opt/ai-sandbox /srv/workspaces'
+pct push "$SB_CTID" "$REPO/worker/sandbox.mjs" /opt/ai-sandbox/sandbox.mjs
+pct push "$SB_CTID" "$REPO/worker/aie-sandbox.service" /etc/systemd/system/aie-sandbox.service
+pct exec "$SB_CTID" -- bash -lc 'systemctl daemon-reload; systemctl enable --now aie-sandbox >/dev/null 2>&1; sleep 2; systemctl is-active aie-sandbox; curl -s http://127.0.0.1:7000/health'
 
 # ---------------------------------------------------------------- wait + verify
 LOG "Waiting for the control-plane API"

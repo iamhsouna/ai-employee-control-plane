@@ -1,0 +1,17 @@
+[Unit]
+Description=AI Employee Sandbox (exec + dev-server preview)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=WORKSPACE_ROOT=/srv/workspaces
+Environment=PORT=7000
+ExecStart=/usr/bin/node /opt/ai-sandbox/sandbox.mjs
+Restart=always
+RestartSec=5
+StandardOutput=append:/var/log/ai-sandbox.log
+StandardError=append:/var/log/ai-sandbox.log
+
+[Install]
+WantedBy=multi-user.target

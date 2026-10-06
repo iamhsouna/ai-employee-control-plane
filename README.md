@@ -25,6 +25,7 @@ retries failures, and writes a final report.
 | Shared project workspace across all employees | ✅ |
 | **Projects**: git-backed repos with per-task commits, file browser, diff log | ✅ |
 | **Project workspace**: chat with the CEO, file editor, live preview, terminal, git, tasks | ✅ |
+| **Isolated sandbox** for exec + dev-server previews (separate LXC) | ✅ |
 | **Auto-push** finished projects to a private GitHub remote | ✅ |
 | **Multi-node**: node registry, per-node Proxmox clients, capacity placement | ✅ |
 | **Metering**: per-model/employee/project token & cost tracking (from OpenCode) | ✅ |
@@ -120,6 +121,38 @@ history. The dashboard **Projects** tab lets you browse the file tree, read any 
 per-commit diffs. Endpoints: `GET /api/projects/:id/{tree,file,log,diff}`. In the **Command center**,
 pick a project before dispatching so the objective's deliverables land in that project (and
 auto-push on completion); otherwise it runs in the shared `scratch` workspace.
+
+### Project workspace (builder)
+
+Click a project card to open a full-screen workspace — a Replit/Bolt-style builder:
+
+- **Chat** — talk to the CEO in a project-scoped thread; replies are grounded in the project's
+  files, recent commits, and objectives (`GET/POST /api/projects/:id/chat|messages`).
+- **Files** — file tree with a code editor; saving writes the file and commits it (`PUT/DELETE
+  /api/projects/:id/file`).
+- **Preview** — live iframe of the project served over HTTP (`/api/projects/:id/preview/*`), with
+  relative assets working (e.g. an `index.html` + `style.css`). Same-origin iframes authenticate
+  via an auth cookie set alongside the JWT.
+- **Terminal** — run shell commands with cwd = project root (`POST /api/projects/:id/exec`; the API
+  image ships bash, git, node, python3, ripgrep).
+- **Git** — commit history with per-commit diffs and a push button.
+- **Tasks** — the project's objectives and their task states, plus a "Build here" bar that
+  dispatches a new objective straight into this project.
+- **Status** — file count, open/done tasks, remote URL (`GET /api/projects/:id/status`).
+
+### Sandbox (exec + dev-server preview)
+
+Terminal commands and previews run in a **dedicated sandbox LXC** (CT 205, `aie-sandbox`),
+separate from the control plane — it has no database credentials. It mounts the shared workspace
+and runs `worker/sandbox.mjs`, exposing `/exec`, `/run`, `/stop`, `/apps`, `/logs`, `/static/*`
+and `/proxy/*` on `:7000`. The control plane proxies to it via `SANDBOX_URL`; if `SANDBOX_URL` is
+unset it falls back to running commands locally in the API container.
+
+The Preview tab has two modes: **Static files** (serves the repo) and **Dev server** (start a
+command that listens on `$PORT`, e.g. `npm run dev -- --host 0.0.0.0 --port $PORT` or
+`python3 -m http.server $PORT`), then a live iframe through `/api/projects/:id/app/`. The sandbox
+also supports WebSocket passthrough for HMR; note the control-plane/nginx hop is HTTP-only, so hot
+reload may need a manual refresh.
 
 ### Remote sync
 
@@ -222,7 +255,7 @@ storage.
 infra/     host-networking.sh (vmbr1+NAT), create-controlplane.sh, create-worker-template.sh,
            install.sh (fresh-host installer), pve.conf, lib.sh, keys/
 control/   docker-compose.yml, .env, dex/ (test OIDC provider), api/ (Fastify + Prisma + orchestrator)
-worker/    runtime.mjs, ai-employee.service
+worker/    runtime.mjs, ai-employee.service, sandbox.mjs, aie-sandbox.service
 dashboard/ Vite + React + Tailwind SPA (nginx)
 docs/      (this file lives at repo root)
 ```
@@ -231,7 +264,7 @@ docs/      (this file lives at repo root)
 
 ```bash
 # Redeploy the control plane app after editing control/ or dashboard/
-rsync -az control/  root@192.168.0.60:/opt/aie/control/
+rsync -az --exclude=.env control/  root@192.168.0.60:/opt/aie/control/
 rsync -az --exclude node_modules --exclude dist dashboard/ root@192.168.0.60:/opt/aie/dashboard/
 ssh root@192.168.0.60 "cd /opt/aie/control && docker compose up -d --build"
 
