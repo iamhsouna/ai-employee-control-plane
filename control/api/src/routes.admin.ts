@@ -409,6 +409,31 @@ export async function adminRoutes(app: FastifyInstance) {
       }
     })
 
+    // Suggest a dev-server command/port/mode for the project's stack.
+    secured.get('/api/projects/:id/detect', async (req, reply) => {
+      const p = await prisma.project.findUnique({ where: { id: (req.params as any).id } })
+      if (!p) return reply.code(404).send({ error: 'not found' })
+      const dir = projectDir(p.name)
+      const publicBase = `/api/projects/${p.id}/app/`
+      const has = (f: string) => fs.existsSync(path.join(dir, f))
+      if (has('package.json')) {
+        let pkg: any = {}
+        try {
+          pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'))
+        } catch {
+          /* ignore */
+        }
+        const deps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) }
+        if (deps.vite)
+          return { framework: 'vite', port: 5173, mode: 'preserve', cmd: `npm install --no-audit --no-fund && npx vite --host 0.0.0.0 --port $PORT --base=${publicBase}` }
+        if (deps.next) return { framework: 'next', port: 3000, mode: 'strip', cmd: `npm install --no-audit --no-fund && npx next dev -H 0.0.0.0 -p $PORT` }
+        if (pkg.scripts?.dev)
+          return { framework: 'node', port: 5173, mode: 'strip', cmd: `npm install --no-audit --no-fund && npm run dev -- --host 0.0.0.0 --port $PORT` }
+      }
+      if (has('manage.py')) return { framework: 'django', port: 8000, mode: 'strip', cmd: `pip install --break-system-packages -q -r requirements.txt 2>/dev/null; python3 manage.py runserver 0.0.0.0:$PORT` }
+      return { framework: 'static', port: 8080, mode: 'strip', cmd: `python3 -m http.server $PORT` }
+    })
+
     secured.get('/api/projects/:id/messages', async (req) =>
       prisma.projectMessage.findMany({ where: { projectId: (req.params as any).id }, orderBy: { createdAt: 'asc' }, take: 300 }),
     )
@@ -534,7 +559,7 @@ export async function adminRoutes(app: FastifyInstance) {
         const r = await sandboxFetch('/run', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ project: p.name, cmd: b.cmd, port: b.port ? Number(b.port) : undefined }),
+          body: JSON.stringify({ project: p.name, cmd: b.cmd, port: b.port ? Number(b.port) : undefined, mode: b.mode }),
         })
         await logEvent('project.app.start', `Dev server started for "${p.name}"`, { data: { projectId: p.id, ...(r.body as Record<string, unknown>) } })
         return reply.code(r.status).send(r.body)
@@ -583,7 +608,10 @@ export async function adminRoutes(app: FastifyInstance) {
       try {
         const r = await fetch(`${config.sandbox.url}/proxy/${projectSlug(p.name)}/${rest}${qs}`, {
           method,
-          headers: { 'content-type': (req.headers['content-type'] as string) || 'application/json' },
+          headers: {
+            'content-type': (req.headers['content-type'] as string) || 'application/json',
+            'x-aie-public-path': req.url.split('?')[0],
+          },
           body: method === 'GET' || method === 'HEAD' ? undefined : JSON.stringify(req.body ?? {}),
         })
         reply.code(r.status)

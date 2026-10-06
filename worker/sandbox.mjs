@@ -142,7 +142,7 @@ const server = http.createServer(async (req, res) => {
           a.logs.push(`[process exited ${code}]`)
         }
       })
-      apps.set(project, { pid: child.pid, port, cmd: body.cmd, startedAt: new Date().toISOString(), logs, exited: false })
+      apps.set(project, { pid: child.pid, port, cmd: body.cmd, mode: body.mode === 'preserve' ? 'preserve' : 'strip', startedAt: new Date().toISOString(), logs, exited: false })
       return sendJson(res, 200, { ok: true, pid: child.pid, port })
     }
 
@@ -161,6 +161,7 @@ const server = http.createServer(async (req, res) => {
           pid: a.pid,
           port: a.port,
           cmd: a.cmd,
+          mode: a.mode,
           startedAt: a.startedAt,
           exited: !!a.exited,
           exitCode: a.exitCode,
@@ -190,11 +191,15 @@ const server = http.createServer(async (req, res) => {
 
     if (parts[0] === 'proxy') {
       const project = parts[1]
-      const rest = '/' + parts.slice(2).join('/') + (url.search || '')
+      const rest = '/' + parts.slice(2).join('/')
       const a = apps.get(project)
       if (!a || a.exited) return sendJson(res, 404, { error: 'no dev server running for this project' })
+      // In "preserve" mode the framework is told its public base path, so we
+      // forward the original public path; otherwise we strip the proxy prefix.
+      const pub = req.headers['x-aie-public-path']
+      const basePath = a.mode === 'preserve' && pub ? String(pub) : rest
       const upstream = http.request(
-        { host: '127.0.0.1', port: a.port, method: req.method, path: rest, headers: { ...req.headers, host: `127.0.0.1:${a.port}` } },
+        { host: '127.0.0.1', port: a.port, method: req.method, path: basePath + (url.search || ''), headers: { ...req.headers, host: `127.0.0.1:${a.port}` } },
         (pres) => {
           res.writeHead(pres.statusCode || 502, pres.headers)
           pres.pipe(res)
@@ -220,9 +225,11 @@ server.on('upgrade', (req, socket, head) => {
   if (!m) return socket.destroy()
   const a = apps.get(m[1])
   if (!a || a.exited) return socket.destroy()
-  const rest = (m[2] || '/') + (url.search || '')
+  const rest = m[2] || '/'
+  const pub = req.headers['x-aie-public-path']
+  const basePath = a.mode === 'preserve' && pub ? String(pub) : rest
   const target = net.connect(a.port, '127.0.0.1', () => {
-    let raw = `${req.method} ${rest} HTTP/1.1\r\n`
+    let raw = `${req.method} ${basePath}${url.search || ''} HTTP/1.1\r\n`
     for (const [k, v] of Object.entries(req.headers)) raw += `${k}: ${v}\r\n`
     raw += '\r\n'
     target.write(raw)

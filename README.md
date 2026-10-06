@@ -148,13 +148,15 @@ and runs `worker/sandbox.mjs`, exposing `/exec`, `/run`, `/stop`, `/apps`, `/log
 and `/proxy/*` on `:7000`. The control plane proxies to it via `SANDBOX_URL`; if `SANDBOX_URL` is
 unset it falls back to running commands locally in the API container.
 
-The Preview tab has two modes: **Static files** (serves the repo) and **Dev server** (start a
-command that listens on `$PORT`, e.g. `npm run dev -- --host 0.0.0.0 --port $PORT` or
-`python3 -m http.server $PORT`), then a live iframe through `/api/projects/:id/app/`. **WebSocket
-upgrades are tunneled end-to-end** — the control plane wraps Fastify's upgrade listener (so `/ws`
-keeps working) and nginx passes `Upgrade`, so live/HMR sockets reach the sandbox dev server.
-Frameworks that compute their HMR URL from the page (e.g. Vite) may still need
-`server.hmr.clientPort`/`path` pointed at the public address.
+The Preview tab has two modes: **Static files** (serves the repo) and **Dev server**. Dev servers
+are **zero-config**: click **Detect** and the control plane inspects the project and fills in the
+command, port, and mode (Vite, Next, Django, or a static server). For **Vite** it passes the correct
+`--base` and mode so assets *and* hot-reload work automatically; Next/Django/static use strip mode.
+Then hit **Start** for a live iframe through `/api/projects/:id/app/`.
+
+**WebSocket upgrades are tunneled end-to-end** — the control plane wraps Fastify's upgrade listener
+(so `/ws` keeps working) and nginx passes `Upgrade`, so HMR sockets reach the sandbox dev server.
+Verified with Vite: the HMR client connects and receives `{"type":"connected"}`.
 
 ### Remote sync
 

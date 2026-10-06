@@ -790,6 +790,8 @@ function ProjectWorkspace({
   const [appLogs, setAppLogs] = useState<string[]>([])
   const [appCmd, setAppCmd] = useState('python3 -m http.server $PORT')
   const [appPort, setAppPort] = useState('5173')
+  const [appMode, setAppMode] = useState<'strip' | 'preserve'>('strip')
+  const [framework, setFramework] = useState('')
   const [appBusy, setAppBusy] = useState(false)
 
   const loadApps = () =>
@@ -892,11 +894,23 @@ function ProjectWorkspace({
     if (!appCmd.trim() || appBusy) return
     setAppBusy(true)
     try {
-      await api(`/projects/${project.id}/run`, { method: 'POST', body: JSON.stringify({ cmd: appCmd, port: Number(appPort) || 5173 }) })
+      await api(`/projects/${project.id}/run`, { method: 'POST', body: JSON.stringify({ cmd: appCmd, port: Number(appPort) || 5173, mode: appMode }) })
       setPreviewMode('app')
       setTimeout(() => void loadApps(), 1500)
     } finally {
       setAppBusy(false)
+    }
+  }
+  const detectApp = async () => {
+    try {
+      const d = await api(`/projects/${project.id}/detect`)
+      setAppCmd(d.cmd)
+      setAppPort(String(d.port))
+      setAppMode(d.mode === 'preserve' ? 'preserve' : 'strip')
+      setFramework(d.framework)
+      setPreviewMode('app')
+    } catch {
+      /* ignore */
     }
   }
   const stopApp = async () => {
@@ -1069,7 +1083,9 @@ function ProjectWorkspace({
 
               {previewMode === 'app' && (
                 <div className="mb-2 flex flex-wrap items-center gap-2">
-                  <input value={appCmd} onChange={(e) => setAppCmd(e.target.value)} placeholder="command that serves on $PORT" className="flex-1 rounded border border-edge bg-ink px-2 py-1 font-mono text-[12px] outline-none focus:border-neon" />
+                  <button onClick={detectApp} className="rounded border border-violet/40 bg-violet/10 px-3 py-1 text-[12px] text-violet-200 hover:bg-violet/20" title="Auto-detect the framework and command">Detect</button>
+                  {framework && <span className="text-[10px] font-mono uppercase text-slate-500">{framework}</span>}
+                  <input value={appCmd} onChange={(e) => setAppCmd(e.target.value)} placeholder="command that serves on $PORT" className="min-w-[240px] flex-1 rounded border border-edge bg-ink px-2 py-1 font-mono text-[12px] outline-none focus:border-neon" />
                   <input value={appPort} onChange={(e) => setAppPort(e.target.value)} className="w-20 rounded border border-edge bg-ink px-2 py-1 font-mono text-[12px] outline-none focus:border-neon" />
                   {apps.some((a) => !a.exited) ? (
                     <button onClick={stopApp} className="rounded border border-rose-400/50 bg-rose-400/10 px-3 py-1 text-[12px] text-rose-300 hover:bg-rose-400/20">Stop</button>

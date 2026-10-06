@@ -41,7 +41,9 @@ if (config.sandbox.url) {
         if (!project) return socket.destroy()
         const rest = '/' + (m[2] || '') + (m[3] || '')
         const target = net.connect(Number(sb.port || 7000), sb.hostname, () => {
+          const publicPath = (req.url || '').split('?')[0]
           let raw = `${req.method} /proxy/${projectSlug(project.name)}${rest} HTTP/1.1\r\n`
+          raw += `x-aie-public-path: ${publicPath}\r\n`
           for (const [k, v] of Object.entries(req.headers)) raw += `${k}: ${v}\r\n`
           raw += '\r\n'
           target.write(raw)
