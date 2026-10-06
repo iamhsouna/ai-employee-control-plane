@@ -758,6 +758,333 @@ function TemplateForm({ onCreate }: { onCreate: (p: any) => void }) {
   )
 }
 
+/* --------------------------- project workspace ---------------------------- */
+function ProjectWorkspace({
+  project,
+  onClose,
+  onPush,
+  onDispatch,
+}: {
+  project: Project
+  onClose: () => void
+  onPush: () => void | Promise<void>
+  onDispatch: (prompt: string) => Promise<void>
+}) {
+  const [tab, setTab] = useState<'chat' | 'code' | 'preview' | 'terminal' | 'git' | 'tasks'>('chat')
+  const [tree, setTree] = useState<TreeNode[]>([])
+  const [openFile, setOpenFile] = useState('')
+  const [content, setContent] = useState('')
+  const [dirty, setDirty] = useState(false)
+  const [messages, setMessages] = useState<{ id: string; role: string; content: string; createdAt: string }[]>([])
+  const [chatText, setChatText] = useState('')
+  const [commits, setCommits] = useState<Commit[]>([])
+  const [diff, setDiff] = useState('')
+  const [termOut, setTermOut] = useState('')
+  const [cmd, setCmd] = useState('')
+  const [status, setStatus] = useState<any>(null)
+  const [busy, setBusy] = useState(false)
+  const [objPrompt, setObjPrompt] = useState('')
+  const [previewPath, setPreviewPath] = useState('index.html')
+
+  const loadTree = () => api(`/projects/${project.id}/tree`).then((t) => setTree(t.nodes || [])).catch(() => {})
+  const loadStatus = () => api(`/projects/${project.id}/status`).then(setStatus).catch(() => {})
+  const loadCommits = () => api(`/projects/${project.id}/log`).then(setCommits).catch(() => {})
+  const loadMessages = () => api(`/projects/${project.id}/messages`).then(setMessages).catch(() => {})
+
+  useEffect(() => {
+    void loadTree()
+    void loadStatus()
+    void loadCommits()
+    void loadMessages()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project.id])
+
+  useEffect(() => {
+    if (tab !== 'chat') return
+    const iv = setInterval(() => void loadMessages(), 4000)
+    return () => clearInterval(iv)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, project.id])
+
+  const openFileFn = async (p: string) => {
+    try {
+      const f = await api(`/projects/${project.id}/file?path=${encodeURIComponent(p)}`)
+      setOpenFile(p)
+      setContent(f.content)
+      setDirty(false)
+      setDiff('')
+      setTab('code')
+    } catch {
+      /* ignore */
+    }
+  }
+  const saveFile = async () => {
+    await api(`/projects/${project.id}/file`, { method: 'PUT', body: JSON.stringify({ path: openFile, content }) })
+    setDirty(false)
+    await Promise.all([loadTree(), loadCommits(), loadStatus()])
+  }
+  const newFile = async () => {
+    const p = window.prompt('New file path (e.g. src/app.py)')
+    if (!p) return
+    setOpenFile(p)
+    setContent('')
+    setDirty(true)
+    setTab('code')
+  }
+  const delFile = async () => {
+    if (!openFile || !confirm(`Delete ${openFile}?`)) return
+    await api(`/projects/${project.id}/file?path=${encodeURIComponent(openFile)}`, { method: 'DELETE' })
+    setOpenFile('')
+    setContent('')
+    await Promise.all([loadTree(), loadCommits()])
+  }
+  const sendChat = async () => {
+    if (!chatText.trim()) return
+    const t = chatText
+    setChatText('')
+    setMessages((m) => [...m, { id: 'tmp', role: 'user', content: t, createdAt: new Date().toISOString() }])
+    await api(`/projects/${project.id}/chat`, { method: 'POST', body: JSON.stringify({ text: t }) })
+    void loadMessages()
+  }
+  const runCmd = async () => {
+    if (!cmd.trim() || busy) return
+    const c = cmd
+    setCmd('')
+    setBusy(true)
+    setTermOut((o) => `${o}\n$ ${c}\n`)
+    try {
+      const r = await api(`/projects/${project.id}/exec`, { method: 'POST', body: JSON.stringify({ cmd: c }) })
+      setTermOut((o) => `${o}${r.stdout || ''}${r.stderr || ''}\n[exit ${r.code} · ${r.ms}ms]\n`)
+    } catch (e: any) {
+      setTermOut((o) => `${o}error: ${e?.message ?? e}\n`)
+    } finally {
+      setBusy(false)
+      void loadTree()
+    }
+  }
+  const showDiff = async (h: string) => {
+    setTab('git')
+    setDiff((await api(`/projects/${project.id}/diff?hash=${h}`)).diff)
+  }
+  const dispatchObj = async () => {
+    if (!objPrompt.trim() || busy) return
+    setBusy(true)
+    try {
+      await onDispatch(objPrompt)
+      setObjPrompt('')
+      await loadStatus()
+      setTab('tasks')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const files = tree.filter((n) => n.type === 'file')
+
+  return (
+    <div className="fixed inset-0 z-50 flex flex-col bg-ink">
+      {/* header */}
+      <div className="flex flex-wrap items-center gap-3 border-b border-edge px-4 py-2.5">
+        <div className="flex items-center gap-2">
+          <span className="text-sm font-semibold text-slate-100">{project.name}</span>
+          {status?.remoteUrl && (
+            <a href={status.remoteUrl} target="_blank" rel="noreferrer" className="text-[11px] text-violet-300 underline">
+              {status.remoteUrl.replace('https://github.com/', '')}
+            </a>
+          )}
+          <span className="text-[10px] font-mono text-slate-500">
+            {status ? `${status.fileCount} files · ${status.openTasks} open · ${status.doneTasks} done` : ''}
+          </span>
+        </div>
+        <div className="ml-auto flex items-center gap-2">
+          <button onClick={() => void onPush()} className="rounded border border-neon/50 bg-neon/10 px-2.5 py-1 text-[12px] text-neon hover:bg-neon/20">↑ push</button>
+          <button onClick={onClose} className="rounded border border-edge px-2.5 py-1 text-[12px] text-slate-300 hover:text-rose-300">close ✕</button>
+        </div>
+      </div>
+
+      {/* quick objective bar */}
+      <div className="flex items-center gap-2 border-b border-edge bg-panel/40 px-4 py-2">
+        <span className="text-[10px] font-mono uppercase tracking-widest text-slate-500">build here</span>
+        <input
+          value={objPrompt}
+          onChange={(e) => setObjPrompt(e.target.value)}
+          onKeyDown={(e) => e.key === 'Enter' && dispatchObj()}
+          placeholder={`Give the CEO an objective for ${project.name}…`}
+          className="flex-1 rounded border border-edge bg-ink px-3 py-1.5 text-sm outline-none focus:border-neon"
+        />
+        <button disabled={busy} onClick={dispatchObj} className="rounded border border-violet/50 bg-violet/10 px-3 py-1.5 text-sm text-violet-200 hover:bg-violet/20 disabled:opacity-40">
+          {busy ? '…' : 'Dispatch'}
+        </button>
+      </div>
+
+      <div className="flex min-h-0 flex-1">
+        {/* file tree */}
+        <div className="w-64 shrink-0 overflow-y-auto border-r border-edge p-3">
+          <div className="mb-2 flex items-center justify-between">
+            <span className="text-[10px] font-mono uppercase tracking-widest text-slate-500">files</span>
+            <button onClick={newFile} className="text-[11px] text-neon hover:underline">+ new</button>
+          </div>
+          {tree.map((n) => (
+            <button
+              key={n.path}
+              onClick={() => n.type === 'file' && openFileFn(n.path)}
+              className={`block w-full truncate rounded px-2 py-0.5 text-left font-mono text-[11px] ${
+                openFile === n.path ? 'bg-neon/10 text-neon' : n.type === 'dir' ? 'text-slate-500' : 'text-slate-300 hover:bg-edge/60 hover:text-neon'
+              }`}
+              style={{ paddingLeft: `${(n.path.split('/').length - 1) * 12 + 8}px` }}
+            >
+              {n.type === 'dir' ? '▸ ' : ''}
+              {n.name}
+            </button>
+          ))}
+          {tree.length === 0 && <div className="text-[11px] text-slate-600">empty</div>}
+        </div>
+
+        {/* main */}
+        <div className="flex min-w-0 flex-1 flex-col">
+          <div className="flex gap-1 border-b border-edge px-3 py-1.5">
+            {(['chat', 'code', 'preview', 'terminal', 'git', 'tasks'] as const).map((t) => (
+              <button
+                key={t}
+                onClick={() => setTab(t)}
+                className={`rounded px-3 py-1 text-[12px] capitalize ${tab === t ? 'bg-neon/10 text-neon' : 'text-slate-400 hover:text-slate-200'}`}
+              >
+                {t}
+              </button>
+            ))}
+          </div>
+
+          {tab === 'chat' && (
+            <div className="flex min-h-0 flex-1 flex-col p-4">
+              <div className="flex-1 space-y-2 overflow-y-auto rounded-lg border border-edge bg-black/30 p-3">
+                {messages.length === 0 && <div className="text-[12px] text-slate-600">Talk to the CEO about this project. Ask for status, a plan, or changes.</div>}
+                {messages.map((m) => (
+                  <div key={m.id} className={`text-[13px] ${m.role === 'user' ? 'text-right' : 'text-left'}`}>
+                    <span className={`inline-block max-w-[80%] whitespace-pre-wrap rounded-lg px-3 py-1.5 ${m.role === 'user' ? 'bg-cyan-400/10 text-cyan-100' : 'bg-violet/10 text-slate-200'}`}>
+                      {m.content}
+                    </span>
+                  </div>
+                ))}
+              </div>
+              <div className="mt-2 flex gap-2">
+                <input
+                  value={chatText}
+                  onChange={(e) => setChatText(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && sendChat()}
+                  placeholder="message the CEO…"
+                  className="flex-1 rounded border border-edge bg-ink px-3 py-2 text-sm outline-none focus:border-neon"
+                />
+                <button onClick={sendChat} className="rounded border border-neon/50 bg-neon/10 px-4 text-sm text-neon hover:bg-neon/20">Send</button>
+              </div>
+            </div>
+          )}
+
+          {tab === 'code' && (
+            <div className="flex min-h-0 flex-1 flex-col p-4">
+              {openFile ? (
+                <>
+                  <div className="mb-2 flex items-center gap-2">
+                    <span className="font-mono text-[12px] text-neon">{openFile}{dirty ? ' •' : ''}</span>
+                    <div className="ml-auto flex gap-2">
+                      <button onClick={saveFile} className="rounded border border-neon/50 bg-neon/10 px-3 py-1 text-[12px] text-neon hover:bg-neon/20">Save &amp; commit</button>
+                      <button onClick={delFile} className="rounded border border-edge px-3 py-1 text-[12px] text-slate-300 hover:border-rose-400/50 hover:text-rose-300">Delete</button>
+                    </div>
+                  </div>
+                  <textarea
+                    value={content}
+                    onChange={(e) => {
+                      setContent(e.target.value)
+                      setDirty(true)
+                    }}
+                    spellCheck={false}
+                    className="min-h-0 flex-1 resize-none rounded border border-edge bg-black/40 p-3 font-mono text-[12px] text-slate-200 outline-none focus:border-neon"
+                  />
+                </>
+              ) : (
+                <div className="grid h-full place-items-center text-[12px] text-slate-600">select a file to view/edit</div>
+              )}
+            </div>
+          )}
+
+          {tab === 'preview' && (
+            <div className="flex min-h-0 flex-1 flex-col p-4">
+              <div className="mb-2 flex items-center gap-2">
+                <input value={previewPath} onChange={(e) => setPreviewPath(e.target.value)} className="flex-1 rounded border border-edge bg-ink px-2 py-1 font-mono text-[12px] outline-none focus:border-neon" />
+                <a href={`/api/projects/${project.id}/preview/${previewPath}`} target="_blank" rel="noreferrer" className="rounded border border-edge px-3 py-1 text-[12px] text-slate-300 hover:text-neon">open ↗</a>
+              </div>
+              <iframe title="preview" src={`/api/projects/${project.id}/preview/${previewPath}`} className="min-h-0 flex-1 rounded border border-edge bg-white" />
+            </div>
+          )}
+
+          {tab === 'terminal' && (
+            <div className="flex min-h-0 flex-1 flex-col p-4">
+              <pre className="min-h-0 flex-1 overflow-auto rounded border border-edge bg-black/60 p-3 font-mono text-[12px] text-slate-300">{termOut || 'Run commands in the project workspace (cwd = project root).\n'}</pre>
+              <div className="mt-2 flex gap-2">
+                <span className="grid place-items-center px-1 font-mono text-neon">$</span>
+                <input
+                  value={cmd}
+                  onChange={(e) => setCmd(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && runCmd()}
+                  placeholder="e.g. python3 -m pytest -q   ·   ls   ·   npm test"
+                  className="flex-1 rounded border border-edge bg-ink px-3 py-2 font-mono text-sm outline-none focus:border-neon"
+                />
+                <button disabled={busy} onClick={runCmd} className="rounded border border-neon/50 bg-neon/10 px-4 text-sm text-neon hover:bg-neon/20 disabled:opacity-40">Run</button>
+              </div>
+            </div>
+          )}
+
+          {tab === 'git' && (
+            <div className="min-h-0 flex-1 overflow-y-auto p-4">
+              <div className="mb-3 flex items-center justify-between">
+                <span className="text-[11px] font-mono uppercase tracking-widest text-slate-500">git history</span>
+                <button onClick={() => void onPush()} className="rounded border border-neon/50 bg-neon/10 px-2 py-1 text-[11px] text-neon hover:bg-neon/20">push to remote</button>
+              </div>
+              <div className="space-y-1">
+                {commits.map((c) => (
+                  <button key={c.hash} onClick={() => showDiff(c.hash)} className="flex w-full items-center gap-3 rounded border border-edge/50 px-3 py-1.5 text-left font-mono text-[11px] hover:border-violet/40">
+                    <span className="text-violet-300">{c.hash.slice(0, 7)}</span>
+                    <span className="truncate text-slate-300">{c.subject}</span>
+                    <span className="ml-auto shrink-0 text-slate-600">{c.date.slice(0, 10)}</span>
+                  </button>
+                ))}
+              </div>
+              {diff && (
+                <div className="mt-4">
+                  <div className="mb-1 font-mono text-[11px] text-violet-300">diff</div>
+                  <pre className="max-h-[50vh] overflow-auto whitespace-pre-wrap rounded border border-edge bg-black/40 p-3 text-[11px] text-slate-300">{diff}</pre>
+                </div>
+              )}
+            </div>
+          )}
+
+          {tab === 'tasks' && (
+            <div className="min-h-0 flex-1 overflow-y-auto p-4">
+              <div className="mb-3 text-[11px] font-mono uppercase tracking-widest text-slate-500">objectives & tasks</div>
+              {(status?.objectives || []).length === 0 && <div className="text-[12px] text-slate-600">No objectives yet. Dispatch one above.</div>}
+              {(status?.objectives || []).map((o: any) => (
+                <div key={o.id} className="mb-3 rounded-lg border border-edge p-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="truncate text-sm text-slate-200">{o.prompt}</span>
+                    <Badge text={o.status} cls={STATE_COLORS[o.status] || STATE_COLORS.online} />
+                  </div>
+                  <div className="mt-2 space-y-1">
+                    {(o.tasks || []).map((t: Task) => (
+                      <div key={t.id} className={`flex items-center justify-between rounded border px-2 py-1 text-[11px] ${TASK_COLORS[t.state] || TASK_COLORS.pending}`}>
+                        <span className="truncate">{t.title}</span>
+                        <span className="font-mono uppercase">{t.state}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}
+
 /* ---------------------------------- app ----------------------------------- */
 export default function App() {
   const [authed, setAuthed] = useState(!!getToken())
@@ -781,6 +1108,7 @@ export default function App() {
   const [templates, setTemplates] = useState<TemplateRec[]>([])
   const [backups, setBackups] = useState<BackupRec[]>([])
   const [proj, setProj] = useState<Project | null>(null)
+  const [workspace, setWorkspace] = useState<Project | null>(null)
   const [tree, setTree] = useState<TreeNode[]>([])
   const [commits, setCommits] = useState<Commit[]>([])
   const [file, setFile] = useState<{ path: string; content: string; truncated: boolean } | null>(null)
@@ -885,6 +1213,12 @@ export default function App() {
       url.searchParams.delete('sso_error')
       history.replaceState({}, '', url.pathname)
     }
+  }, [])
+
+  useEffect(() => {
+    // Re-sync the auth cookie from an existing session (for previews/iframes).
+    const t = getToken()
+    if (t) setToken(t)
   }, [])
 
   useEffect(() => {
@@ -1210,7 +1544,7 @@ export default function App() {
             {projects.map((p) => {
               const projObjs = objectives.filter((o) => o.projectId === p.id)
               return (
-                <button key={p.id} onClick={() => openProject(p.id)} className="card scanlines relative p-4 text-left hover:border-neon/40 hover:shadow-neon">
+                <button key={p.id} onClick={() => setWorkspace(p)} className="card scanlines relative p-4 text-left hover:border-neon/40 hover:shadow-neon">
                   <div className="font-semibold text-slate-100">{p.name}</div>
                   <div className="mt-0.5 text-[11px] text-slate-500">{p.description || 'no description'}</div>
                   <div className="mt-3 flex gap-4 text-[10px] font-mono text-slate-500">
@@ -1587,6 +1921,19 @@ export default function App() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* project workspace (builder) */}
+      {workspace && (
+        <ProjectWorkspace
+          project={workspace}
+          onClose={() => setWorkspace(null)}
+          onPush={() => pushProject(workspace.id)}
+          onDispatch={async (text: string) => {
+            await api('/objectives', { method: 'POST', body: JSON.stringify({ prompt: text, projectId: workspace.id }) })
+            await refresh()
+          }}
+        />
       )}
 
       {/* project drawer */}

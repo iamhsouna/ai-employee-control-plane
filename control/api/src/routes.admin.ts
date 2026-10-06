@@ -1,16 +1,46 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
+import fs from 'node:fs'
+import path from 'node:path'
+import { exec as execCb } from 'node:child_process'
+import { promisify } from 'node:util'
 import { prisma } from './db.js'
 import { bearer, hashPassword, signToken, verifyLocal, verifyToken, type AuthUser, type Role } from './auth.js'
 import { config } from './config.js'
 import { createEmployee, destroyEmployee, pveClientFor, recycleEmployee } from './provisioner.js'
 import { createChat, createObjective, logEvent, pushProjectById, tick } from './orchestrator.js'
-import { ensureProject, gitLog, gitShow, listTree, readProjectFile, seedFiles } from './git.js'
+import { ensureProject, gitLog, gitShow, listTree, readProjectFile, seedFiles, projectDir, safeJoin, commitAll } from './git.js'
 import { usageSummary } from './metering.js'
 import { getSettings, setSettings } from './settings.js'
 import { isValidCron, nextRun, describeCron } from './cron.js'
 import { runSchedule } from './schedules.js'
 import { oidcCallback, oidcEnabled, oidcLoginUrl } from './oidc.js'
 import { runBackup } from './backup.js'
+
+const execShell = promisify(execCb)
+
+const MIME: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.htm': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.txt': 'text/plain; charset=utf-8',
+  '.md': 'text/plain; charset=utf-8',
+  '.py': 'text/plain; charset=utf-8',
+  '.ts': 'text/plain; charset=utf-8',
+  '.pdf': 'application/pdf',
+  '.wasm': 'application/wasm',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+}
 
 function redact(body: any) {
   if (!body || typeof body !== 'object') return body
@@ -21,9 +51,16 @@ function redact(body: any) {
   return clone
 }
 
+function cookieToken(req: FastifyRequest): string | undefined {
+  const c = req.headers.cookie
+  if (!c) return undefined
+  const m = c.match(/(?:^|;\s*)aie_token=([^;]+)/)
+  return m ? decodeURIComponent(m[1]) : undefined
+}
+
 /** Authenticate and enforce role-based access. GET = any role; mutations = operator+; some = admin. */
 async function authenticate(req: FastifyRequest, reply: FastifyReply) {
-  const user = verifyToken(bearer(req.headers.authorization))
+  const user = verifyToken(bearer(req.headers.authorization) ?? cookieToken(req))
   if (!user) {
     reply.code(401).send({ error: 'unauthorized' })
     return
@@ -347,6 +384,151 @@ export async function adminRoutes(app: FastifyInstance) {
       const hash = (req.query as any).hash
       if (!hash) return reply.code(400).send({ error: 'hash required' })
       return { diff: await gitShow(p.name, hash) }
+    })
+
+    /* Project workspace: status, chat, files, terminal, preview */
+    secured.get('/api/projects/:id/status', async (req, reply) => {
+      const p = await prisma.project.findUnique({
+        where: { id: (req.params as any).id },
+        include: { objectives: { include: { tasks: true }, orderBy: { createdAt: 'desc' }, take: 10 } },
+      })
+      if (!p) return reply.code(404).send({ error: 'not found' })
+      await ensureProject(p.name)
+      const [commits, openTasks, doneTasks] = await Promise.all([
+        gitLog(p.name, 8),
+        prisma.task.count({ where: { projectId: p.id, state: { in: ['pending', 'assigned', 'running', 'blocked'] } } }),
+        prisma.task.count({ where: { projectId: p.id, state: 'done' } }),
+      ])
+      return {
+        project: { id: p.id, name: p.name, description: p.description, remoteUrl: p.remoteUrl, lastPushedAt: p.lastPushedAt, autoPush: p.autoPush },
+        objectives: p.objectives,
+        commits,
+        fileCount: listTree(p.name).length,
+        openTasks,
+        doneTasks,
+      }
+    })
+
+    secured.get('/api/projects/:id/messages', async (req) =>
+      prisma.projectMessage.findMany({ where: { projectId: (req.params as any).id }, orderBy: { createdAt: 'asc' }, take: 300 }),
+    )
+
+    secured.post('/api/projects/:id/chat', async (req, reply) => {
+      const p = await prisma.project.findUnique({ where: { id: (req.params as any).id } })
+      if (!p) return reply.code(404).send({ error: 'not found' })
+      const text = String(((req.body ?? {}) as any).text ?? '').trim()
+      if (!text) return reply.code(400).send({ error: 'text required' })
+      await prisma.projectMessage.create({ data: { projectId: p.id, role: 'user', content: text } })
+      await ensureProject(p.name)
+      const [commits, objs, files] = await Promise.all([
+        gitLog(p.name, 6),
+        prisma.objective.findMany({ where: { projectId: p.id }, orderBy: { createdAt: 'desc' }, take: 5 }),
+        Promise.resolve(listTree(p.name, '', 2).slice(0, 80)),
+      ])
+      const context = [
+        `Project: ${p.name}`,
+        p.description ? `Description: ${p.description}` : '',
+        `Recent commits:\n${commits.map((c) => `- ${c.hash.slice(0, 7)} ${c.subject}`).join('\n') || '(none)'}`,
+        `Files:\n${files.map((f) => `- ${f.path}`).join('\n') || '(empty)'}`,
+        `Recent objectives:\n${objs.map((o) => `- [${o.status}] ${o.prompt}`).join('\n') || '(none)'}`,
+      ]
+        .filter(Boolean)
+        .join('\n\n')
+      const task = await prisma.task.create({
+        data: {
+          kind: 'chat',
+          role: 'ceo',
+          title: `Project chat: ${p.name}`,
+          projectId: p.id,
+          state: 'pending',
+          description: `You are the CEO agent for the project "${p.name}". The user is talking to you in the project chat. Reply concisely and helpfully. If they ask for changes or a build, briefly say what you would do (they can then run it from the project or Command center). Never claim to have changed files unless you actually did.\n\n--- PROJECT CONTEXT ---\n${context}\n\n--- USER MESSAGE ---\n${text}`,
+        },
+      })
+      await logEvent('project.chat', `New message in project "${p.name}"`, { data: { projectId: p.id, taskId: task.id } })
+      void tick()
+      return reply.code(201).send({ ok: true, taskId: task.id })
+    })
+
+    secured.put('/api/projects/:id/file', async (req, reply) => {
+      const p = await prisma.project.findUnique({ where: { id: (req.params as any).id } })
+      if (!p) return reply.code(404).send({ error: 'not found' })
+      const { path: rel, content } = (req.body ?? {}) as { path?: string; content?: string }
+      if (!rel) return reply.code(400).send({ error: 'path required' })
+      try {
+        const abs = safeJoin(p.name, rel)
+        fs.mkdirSync(path.dirname(abs), { recursive: true })
+        fs.writeFileSync(abs, content ?? '')
+      } catch (err) {
+        return reply.code(400).send({ error: String(err) })
+      }
+      const commit = await commitAll(p.name, `edit: ${rel}`)
+      return { ok: true, commit }
+    })
+
+    secured.delete('/api/projects/:id/file', async (req, reply) => {
+      const p = await prisma.project.findUnique({ where: { id: (req.params as any).id } })
+      if (!p) return reply.code(404).send({ error: 'not found' })
+      const rel = (req.query as any).path as string
+      if (!rel) return reply.code(400).send({ error: 'path required' })
+      try {
+        const abs = safeJoin(p.name, rel)
+        fs.rmSync(abs, { recursive: true, force: true })
+      } catch (err) {
+        return reply.code(400).send({ error: String(err) })
+      }
+      const commit = await commitAll(p.name, `delete: ${rel}`)
+      return { ok: true, commit }
+    })
+
+    secured.post('/api/projects/:id/commit', async (req, reply) => {
+      const p = await prisma.project.findUnique({ where: { id: (req.params as any).id } })
+      if (!p) return reply.code(404).send({ error: 'not found' })
+      const message = String(((req.body ?? {}) as any).message ?? 'update from dashboard')
+      const commit = await commitAll(p.name, message)
+      return { ok: true, commit }
+    })
+
+    secured.post('/api/projects/:id/exec', async (req, reply) => {
+      const p = await prisma.project.findUnique({ where: { id: (req.params as any).id } })
+      if (!p) return reply.code(404).send({ error: 'not found' })
+      const cmd = String(((req.body ?? {}) as any).cmd ?? '').trim()
+      if (!cmd) return reply.code(400).send({ error: 'cmd required' })
+      const dir = projectDir(p.name)
+      fs.mkdirSync(dir, { recursive: true })
+      const started = Date.now()
+      try {
+        const { stdout, stderr } = await execShell(cmd, {
+          cwd: dir,
+          timeout: 60_000,
+          maxBuffer: 4 * 1024 * 1024,
+          shell: '/bin/bash',
+        })
+        return { ok: true, code: 0, stdout, stderr, ms: Date.now() - started }
+      } catch (err: any) {
+        return {
+          ok: false,
+          code: err?.code ?? 1,
+          stdout: err?.stdout ?? '',
+          stderr: err?.stderr ?? String(err?.message ?? err),
+          ms: Date.now() - started,
+        }
+      }
+    })
+
+    // Serve project files as a live preview (relative asset paths work).
+    secured.get('/api/projects/:id/preview/*', async (req, reply) => {
+      const p = await prisma.project.findUnique({ where: { id: (req.params as any).id } })
+      if (!p) return reply.code(404).send('not found')
+      let rel = ((req.params as any)['*'] as string) || ''
+      if (!rel || rel.endsWith('/')) rel += 'index.html'
+      try {
+        const abs = safeJoin(p.name, rel)
+        if (!fs.existsSync(abs) || fs.statSync(abs).isDirectory()) return reply.code(404).send('not found')
+        reply.header('content-type', MIME[path.extname(abs).toLowerCase()] ?? 'application/octet-stream')
+        return reply.send(fs.createReadStream(abs))
+      } catch {
+        return reply.code(404).send('not found')
+      }
     })
 
     secured.post('/api/projects/:id/push', async (req, reply) => {

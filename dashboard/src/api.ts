@@ -5,8 +5,14 @@ export function getToken(): string {
 }
 
 export function setToken(t: string) {
-  if (t) localStorage.setItem(KEY, t)
-  else localStorage.removeItem(KEY)
+  if (t) {
+    localStorage.setItem(KEY, t)
+    // Also set a cookie so same-origin iframes (previews/assets) authenticate.
+    document.cookie = `aie_token=${encodeURIComponent(t)}; path=/; SameSite=Lax`
+  } else {
+    localStorage.removeItem(KEY)
+    document.cookie = 'aie_token=; path=/; Max-Age=0'
+  }
 }
 
 export async function api<T = any>(path: string, opts: RequestInit = {}): Promise<T> {

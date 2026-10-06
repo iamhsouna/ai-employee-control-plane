@@ -276,8 +276,18 @@ export async function completeTask(taskId: string, result: { output?: string; er
 
   if (task.kind === 'chat' && task.assigneeId) {
     const emp = await prisma.employee.findUnique({ where: { id: task.assigneeId } })
-    await prisma.message.create({ data: { employeeId: task.assigneeId, role: 'assistant', content: result.output ?? '' } })
-    await logEvent('chat.reply', `${emp?.name ?? 'employee'} replied`, { employeeId: task.assigneeId, taskId: task.id })
+    if (task.projectId) {
+      await prisma.projectMessage.create({
+        data: { projectId: task.projectId, employeeId: task.assigneeId, role: 'assistant', content: result.output ?? '' },
+      })
+      await logEvent('project.chat.reply', `${emp?.name ?? 'employee'} replied in the project`, {
+        employeeId: task.assigneeId,
+        taskId: task.id,
+      })
+    } else {
+      await prisma.message.create({ data: { employeeId: task.assigneeId, role: 'assistant', content: result.output ?? '' } })
+      await logEvent('chat.reply', `${emp?.name ?? 'employee'} replied`, { employeeId: task.assigneeId, taskId: task.id })
+    }
   }
 
   await releaseEmployee(task)

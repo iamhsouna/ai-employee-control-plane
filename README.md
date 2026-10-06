@@ -24,6 +24,7 @@ retries failures, and writes a final report.
 | Retries, timeouts, **model fallback** | ✅ |
 | Shared project workspace across all employees | ✅ |
 | **Projects**: git-backed repos with per-task commits, file browser, diff log | ✅ |
+| **Project workspace**: chat with the CEO, file editor, live preview, terminal, git, tasks | ✅ |
 | **Auto-push** finished projects to a private GitHub remote | ✅ |
 | **Multi-node**: node registry, per-node Proxmox clients, capacity placement | ✅ |
 | **Metering**: per-model/employee/project token & cost tracking (from OpenCode) | ✅ |
