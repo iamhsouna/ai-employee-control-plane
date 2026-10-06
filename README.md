@@ -150,9 +150,11 @@ unset it falls back to running commands locally in the API container.
 
 The Preview tab has two modes: **Static files** (serves the repo) and **Dev server** (start a
 command that listens on `$PORT`, e.g. `npm run dev -- --host 0.0.0.0 --port $PORT` or
-`python3 -m http.server $PORT`), then a live iframe through `/api/projects/:id/app/`. The sandbox
-also supports WebSocket passthrough for HMR; note the control-plane/nginx hop is HTTP-only, so hot
-reload may need a manual refresh.
+`python3 -m http.server $PORT`), then a live iframe through `/api/projects/:id/app/`. **WebSocket
+upgrades are tunneled end-to-end** — the control plane wraps Fastify's upgrade listener (so `/ws`
+keeps working) and nginx passes `Upgrade`, so live/HMR sockets reach the sandbox dev server.
+Frameworks that compute their HMR URL from the page (e.g. Vite) may still need
+`server.hmr.clientPort`/`path` pointed at the public address.
 
 ### Remote sync
 

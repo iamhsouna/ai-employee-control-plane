@@ -225,8 +225,8 @@ server.on('upgrade', (req, socket, head) => {
     let raw = `${req.method} ${rest} HTTP/1.1\r\n`
     for (const [k, v] of Object.entries(req.headers)) raw += `${k}: ${v}\r\n`
     raw += '\r\n'
-    socket.write(raw)
-    if (head?.length) socket.write(head)
+    target.write(raw)
+    if (head?.length) target.write(head)
     socket.pipe(target)
     target.pipe(socket)
   })
