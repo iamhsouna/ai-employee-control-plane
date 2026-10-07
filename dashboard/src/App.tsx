@@ -1358,6 +1358,20 @@ export default function App() {
     return { online, running, activeObj, total: employees.length }
   }, [employees, tasks, objectives])
 
+  // Merge live WebSocket events with polled events, de-duplicated.
+  const activity = useMemo(() => {
+    const seen = new Set<string>()
+    const out: Ev[] = []
+    for (const e of [...live, ...events]) {
+      const k = `${e.type}|${e.message}|${e.createdAt || e.at}`
+      if (seen.has(k)) continue
+      seen.add(k)
+      out.push(e)
+      if (out.length >= 300) break
+    }
+    return out
+  }, [live, events])
+
   const submitObjective = async () => {
     if (!prompt.trim()) return
     setSubmitting(true)
@@ -1495,7 +1509,7 @@ export default function App() {
   return (
     <div className="mx-auto flex min-h-full max-w-[1500px] flex-col px-6 py-5">
       {/* header */}
-      <header className="mb-5 flex items-center justify-between">
+      <header className="mb-5 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <div className="grid h-10 w-10 place-items-center rounded-lg border border-neon/40 bg-neon/10 text-neon shadow-neon">▲</div>
           <div>
@@ -1540,14 +1554,14 @@ export default function App() {
       </div>
 
       {/* tabs */}
-      <div className="mb-4 flex gap-2">
+      <div className="mb-4 flex flex-wrap gap-2">
         {(['command', 'fleet', 'projects', 'schedules', 'nodes', 'usage', 'security', 'activity'] as const)
           .filter((t) => t !== 'security' || me?.role === 'admin')
           .map((t) => (
             <button
               key={t}
               onClick={() => setTab(t)}
-              className={`rounded-lg border px-4 py-1.5 text-sm capitalize ${tab === t ? 'border-neon/50 bg-neon/10 text-neon' : 'border-edge text-slate-400 hover:text-slate-200'}`}
+              className={`whitespace-nowrap rounded-lg border px-4 py-1.5 text-sm capitalize ${tab === t ? 'border-neon/50 bg-neon/10 text-neon' : 'border-edge text-slate-400 hover:text-slate-200'}`}
             >
               {t === 'command' ? 'Command center' : t}
             </button>
@@ -1575,13 +1589,13 @@ export default function App() {
                 </select>
                 {objProject && <span className="text-[11px] text-emerald-300/70">runs in this project · auto-push on completion</span>}
               </div>
-              <div className="flex gap-3">
+              <div className="flex flex-wrap gap-3">
                 <input
                   value={prompt}
                   onChange={(e) => setPrompt(e.target.value)}
                   onKeyDown={(e) => e.key === 'Enter' && submitObjective()}
                   placeholder="Build X…"
-                  className="flex-1 rounded-lg border border-edge bg-ink px-4 py-3 text-sm outline-none focus:border-neon"
+                  className="min-w-[200px] flex-1 rounded-lg border border-edge bg-ink px-4 py-3 text-sm outline-none focus:border-neon"
                 />
                 <button disabled={submitting} onClick={submitObjective} className="rounded-lg border border-violet/50 bg-violet/10 px-5 text-sm text-violet-200 hover:bg-violet/20 disabled:opacity-40">
                   {submitting ? 'Dispatching…' : 'Dispatch'}
@@ -1600,7 +1614,7 @@ export default function App() {
                   return (
                     <button key={o.id} onClick={() => openObjective(o.id)} className="w-full rounded-lg border border-edge p-3 text-left hover:border-neon/40">
                       <div className="flex items-center justify-between gap-3">
-                        <span className="truncate text-sm text-slate-200">{o.prompt}</span>
+                        <span className="min-w-0 truncate text-sm text-slate-200">{o.prompt}</span>
                         <Badge text={o.status} cls={STATE_COLORS[o.status] || STATE_COLORS.online} />
                       </div>
                       <div className="mt-2 h-1 overflow-hidden rounded-full bg-edge">
@@ -1617,11 +1631,11 @@ export default function App() {
           <div className="card flex max-h-[70vh] flex-col p-4">
             <div className="mb-3 text-[11px] font-mono uppercase tracking-widest text-slate-500">live activity</div>
             <div className="flex-1 space-y-1.5 overflow-y-auto pr-1 font-mono text-[11px]">
-              {[...live, ...events].slice(0, 120).map((e, i) => (
+              {activity.slice(0, 120).map((e, i) => (
                 <div key={i} className="flex gap-2 border-b border-edge/40 pb-1">
                   <span className="shrink-0 text-slate-600">{(e.createdAt || e.at || '').slice(11, 19)}</span>
                   <span className="shrink-0 text-cyan-400/80">{e.type}</span>
-                  <span className="truncate text-slate-400">{e.message}</span>
+                  <span className="min-w-0 flex-1 truncate text-slate-400">{e.message}</span>
                 </div>
               ))}
             </div>
@@ -1888,7 +1902,7 @@ export default function App() {
         <div className="card p-4">
           <div className="mb-3 text-[11px] font-mono uppercase tracking-widest text-slate-500">fleet activity stream</div>
           <div className="space-y-1.5 font-mono text-[12px]">
-            {[...live, ...events].slice(0, 300).map((e, i) => (
+            {activity.slice(0, 300).map((e, i) => (
               <div key={i} className="flex gap-3 border-b border-edge/40 pb-1">
                 <span className="shrink-0 text-slate-600">{(e.createdAt || e.at || '').replace('T', ' ').slice(0, 19)}</span>
                 <span className="shrink-0 text-violet-300/80">{e.type}</span>
