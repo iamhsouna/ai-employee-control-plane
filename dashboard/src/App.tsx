@@ -211,7 +211,7 @@ function Shell({ me, onSignOut }: { me: { role: string; email: string } | null; 
   }
 
   return (
-    <div className="flex min-h-full">
+    <div className="flex h-screen overflow-hidden">
       {/* sidebar */}
       <aside className="fixed inset-y-0 left-0 z-30 hidden w-60 flex-col border-r border-line bg-surface lg:flex">
         <div className="flex items-center gap-2.5 px-5 py-4">
@@ -275,7 +275,7 @@ function Shell({ me, onSignOut }: { me: { role: string; email: string } | null; 
           </div>
         </header>
 
-        <main className="min-w-0 flex-1 p-4 lg:p-6">{body()}</main>
+        <main className="min-h-0 min-w-0 flex-1 overflow-y-auto p-4 lg:p-6">{body()}</main>
       </div>
 
       <CommandPalette open={palette} onClose={() => setPalette(false)} />

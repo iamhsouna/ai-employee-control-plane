@@ -224,32 +224,13 @@ export function DashboardPage() {
               <Icon name="build" className="h-4 w-4" /> New objective
             </Button>
           </div>
-          {recent.length === 0 ? (
-            <Empty icon="build" title="No objectives yet" hint="Give the CEO an objective and it will plan, dispatch, and report." action={<Button onClick={() => navigate('/build')}>Open Build</Button>} />
-          ) : (
-            <div className="space-y-2">
-              {recent.map((o) => {
-                const done = (o.tasks || []).filter((t) => t.state === 'done').length
-                const total = (o.tasks || []).length
-                const proj = projects.find((p) => p.id === o.projectId)
-                return (
-                  <button key={o.id} onClick={() => setOpenObj(o.id)} className="w-full rounded-lg border border-line bg-surface p-3 text-left transition hover:border-line2">
-                    <div className="flex items-center justify-between gap-3">
-                      <span className="min-w-0 truncate text-sm text-text">{o.prompt}</span>
-                      <Badge tone={objectiveTone(o.status)}>{o.status}</Badge>
-                    </div>
-                    <div className="mt-2 flex items-center gap-3">
-                      <Progress value={total ? (done / total) * 100 : 0} tone={objectiveTone(o.status) === 'success' ? 'success' : objectiveTone(o.status) === 'danger' ? 'danger' : 'primary'} />
-                      <span className="shrink-0 text-[11px] text-faint">
-                        {done}/{total}
-                        {proj ? ` · ${proj.name}` : ''}
-                      </span>
-                    </div>
-                  </button>
-                )
-              })}
-            </div>
-          )}
+          <ObjectiveList
+            objectives={recent}
+            projects={projects}
+            onOpen={setOpenObj}
+            maxH="46vh"
+            empty={<Empty icon="build" title="No objectives yet" hint="Give the CEO an objective and it will plan, dispatch, and report." action={<Button onClick={() => navigate('/build')}>Open Build</Button>} />}
+          />
         </Card>
 
         <div className="space-y-5">
@@ -300,6 +281,42 @@ export function DashboardPage() {
       </Card>
 
       {openObj && <ObjectiveDrawer id={openObj} onClose={() => setOpenObj('')} />}
+    </div>
+  )
+}
+
+/* ------------------------------ objective list ---------------------------- */
+function ObjectiveList({ objectives, projects, onOpen, maxH = '48vh', empty }: { objectives: Objective[]; projects: any[]; onOpen: (id: string) => void; maxH?: string; empty?: React.ReactNode }) {
+  if (!objectives.length) return <>{empty || <Empty icon="build" title="No objectives yet" hint="Give the CEO an objective and it will plan, dispatch, and report." />}</>
+  return (
+    <div className="space-y-2 overflow-y-auto overflow-x-hidden pr-1" style={{ maxHeight: maxH }}>
+      {objectives.map((o) => {
+        const tasks = o.tasks || []
+        const done = tasks.filter((t) => t.state === 'done').length
+        const total = tasks.length
+        const proj = projects.find((p) => p.id === o.projectId)
+        const tone = objectiveTone(o.status)
+        return (
+          <button key={o.id} onClick={() => onOpen(o.id)} className="group w-full rounded-lg border border-line bg-surface p-3 text-left transition hover:border-line2">
+            <div className="flex items-start gap-3">
+              <span className={cx('mt-1.5 inline-block h-2 w-2 shrink-0 rounded-full', tone === 'success' ? 'bg-success' : tone === 'info' ? 'bg-info' : tone === 'danger' ? 'bg-danger' : 'bg-faint')} />
+              <div className="min-w-0 flex-1">
+                <div className="line-clamp-1 text-sm font-medium text-text">{o.prompt}</div>
+                <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-faint">
+                  <Badge tone={tone}>{o.status}</Badge>
+                  <span>{done}/{total} tasks</span>
+                  {proj && <span>· {proj.name}</span>}
+                  <span>· {timeAgo(o.createdAt)}</span>
+                </div>
+                <div className="mt-2">
+                  <Progress value={total ? (done / total) * 100 : 0} tone={tone === 'success' ? 'success' : tone === 'danger' ? 'danger' : 'primary'} />
+                </div>
+              </div>
+              <Icon name="chevron" className="mt-0.5 h-4 w-4 shrink-0 text-faint group-hover:text-primary-hover" />
+            </div>
+          </button>
+        )
+      })}
     </div>
   )
 }
@@ -374,28 +391,7 @@ export function BuildPage() {
 
       <Card className="p-5">
         <h2 className="mb-3 text-sm font-semibold">Recent objectives</h2>
-        {objectives.length === 0 ? (
-          <Empty icon="build" title="Nothing yet" hint="Dispatch an objective above to get started." />
-        ) : (
-          <div className="space-y-2">
-            {objectives.map((o) => {
-              const done = (o.tasks || []).filter((t) => t.state === 'done').length
-              const total = (o.tasks || []).length
-              return (
-                <button key={o.id} onClick={() => setOpenObj(o.id)} className="w-full rounded-lg border border-line bg-surface p-3 text-left hover:border-line2">
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="min-w-0 truncate text-sm text-text">{o.prompt}</span>
-                    <Badge tone={objectiveTone(o.status)}>{o.status}</Badge>
-                  </div>
-                  <div className="mt-2 flex items-center gap-3">
-                    <Progress value={total ? (done / total) * 100 : 0} tone={objectiveTone(o.status) === 'success' ? 'success' : objectiveTone(o.status) === 'danger' ? 'danger' : 'primary'} />
-                    <span className="shrink-0 text-[11px] text-faint">{timeAgo(o.createdAt)}</span>
-                  </div>
-                </button>
-              )
-            })}
-          </div>
-        )}
+        <ObjectiveList objectives={objectives} projects={projects} onOpen={setOpenObj} maxH="60vh" empty={<Empty icon="build" title="Nothing yet" hint="Dispatch an objective above to get started." />} />
       </Card>
 
       {openObj && <ObjectiveDrawer id={openObj} onClose={() => setOpenObj('')} />}
