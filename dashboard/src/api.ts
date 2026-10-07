@@ -3,11 +3,9 @@ const KEY = 'aie_token'
 export function getToken(): string {
   return localStorage.getItem(KEY) || ''
 }
-
 export function setToken(t: string) {
   if (t) {
     localStorage.setItem(KEY, t)
-    // Also set a cookie so same-origin iframes (previews/assets) authenticate.
     document.cookie = `aie_token=${encodeURIComponent(t)}; path=/; SameSite=Lax`
   } else {
     localStorage.removeItem(KEY)
@@ -30,15 +28,22 @@ export async function api<T = any>(path: string, opts: RequestInit = {}): Promis
     window.location.reload()
   }
   const text = await res.text()
-  return (text ? JSON.parse(text) : null) as T
+  const json = text ? JSON.parse(text) : null
+  if (res.status >= 400) throw Object.assign(new Error(json?.error || `HTTP ${res.status}`), { status: res.status, body: json })
+  return json as T
 }
 
-export async function login(password: string): Promise<string> {
+export async function login(password: string, email?: string): Promise<string> {
   const r = await fetch('/api/login', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ password }),
+    body: JSON.stringify(email ? { email, password } : { password }),
   })
   if (!r.ok) throw new Error('invalid credentials')
   return (await r.json()).token
+}
+
+export function wsUrl(): string {
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws'
+  return `${proto}://${location.host}/ws`
 }
