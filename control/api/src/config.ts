@@ -46,6 +46,8 @@ export const config = {
     cron: process.env.BACKUP_CRON ?? '30 3 * * *',
     enabled: process.env.BACKUP_ENABLED === '1',
     controlCtid: Number(process.env.CONTROL_CTID ?? 200),
+    retentionDays: Number(process.env.BACKUP_RETENTION_DAYS ?? 7),
+    dumpDir: process.env.BACKUP_DUMP_DIR ?? '/var/lib/vz/dump',
   },
   worker: {
     cpu: Number(process.env.WORKER_CPU ?? 2),

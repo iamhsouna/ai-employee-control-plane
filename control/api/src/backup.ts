@@ -75,6 +75,39 @@ export async function runBackup(target: BackupTarget = 'all'): Promise<void> {
   }
 
   await setSettings({ lastBackupAt: new Date().toISOString() })
+  await pruneBackups().catch(() => {})
+}
+
+/** Delete control-plane container dumps older than the retention window. */
+export async function pruneBackups(): Promise<{ deleted: number }> {
+  const days = config.backup.retentionDays
+  if (!days || days <= 0) return { deleted: 0 }
+  const node = await prisma.node.findFirst({ orderBy: { createdAt: 'asc' } })
+  if (!node) return { deleted: 0 }
+  const pattern = `vzdump-lxc-${config.backup.controlCtid}-*`
+  const dir = config.backup.dumpDir
+  const count = async () => {
+    try {
+      const out = await nodeExec(node.pveHost, `find ${dir} -maxdepth 1 -type f -name '${pattern}' | wc -l`)
+      return Number(out.trim()) || 0
+    } catch {
+      return 0
+    }
+  }
+  const before = await count()
+  try {
+    await nodeExec(
+      node.pveHost,
+      `find ${dir} -maxdepth 1 -type f -name '${pattern}' -mtime +${days} -delete 2>/dev/null; ` +
+        `find ${dir} -maxdepth 1 -type d -name '${pattern}.tmp' -mtime +${days} -exec rm -rf {} + 2>/dev/null; true`,
+    )
+  } catch {
+    /* best effort */
+  }
+  const after = await count()
+  const deleted = Math.max(0, before - after)
+  await logEvent('backup.prune', `Backup retention: kept the newest dumps, removed ${deleted} older than ${days}d`, {})
+  return { deleted }
 }
 
 /** Called periodically: run when the configured cron is due. */

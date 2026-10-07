@@ -249,7 +249,9 @@ device passthrough is root@pam-only). The worker reports GPU presence in its met
 (`tar.gz` of all projects), and a **container image** via `vzdump` of the control-plane CT into the
 configured storage (`BACKUP_STORAGE`, e.g. `local` or a PBS datastore). History is stored in the
 `Backup` table and shown in the dashboard. PBS deployments just point `BACKUP_STORAGE` at the PBS
-storage.
+storage. Old container dumps are **pruned automatically** after each backup
+(`BACKUP_RETENTION_DAYS`, default 7; `POST /api/backup/prune` to run it manually), so disk usage
+stays bounded.
 
 ---
 

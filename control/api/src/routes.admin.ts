@@ -14,7 +14,7 @@ import { getSettings, setSettings } from './settings.js'
 import { isValidCron, nextRun, describeCron } from './cron.js'
 import { runSchedule } from './schedules.js'
 import { oidcCallback, oidcEnabled, oidcLoginUrl } from './oidc.js'
-import { runBackup } from './backup.js'
+import { runBackup, pruneBackups } from './backup.js'
 
 const execShell = promisify(execCb)
 
@@ -879,6 +879,7 @@ export async function adminRoutes(app: FastifyInstance) {
       void runBackup(target)
       return { ok: true, message: `backup started (${target})` }
     })
+    secured.post('/api/backup/prune', async () => pruneBackups())
 
     /* Manual scheduler nudge */
     secured.post('/api/tick', async () => {

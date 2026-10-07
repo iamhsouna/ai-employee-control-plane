@@ -65,6 +65,8 @@ services:
       BACKUP_ENABLED: ${BACKUP_ENABLED:-1}
       BACKUP_STORAGE: ${BACKUP_STORAGE:-local}
       BACKUP_CRON: "${BACKUP_CRON:-30 3 * * *}"
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-7}
+      BACKUP_DUMP_DIR: ${BACKUP_DUMP_DIR:-/var/lib/vz/dump}
     volumes:
       - /srv/workspaces:/srv/workspaces
       - /opt/aie/keys:/keys:ro
