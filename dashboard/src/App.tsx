@@ -1507,7 +1507,7 @@ export default function App() {
   if (!authed) return <Login onDone={() => setAuthed(true)} />
 
   return (
-    <div className="mx-auto flex min-h-full max-w-[1500px] flex-col px-6 py-5">
+    <div className="mx-auto flex min-h-full max-w-[1500px] flex-col overflow-x-hidden px-6 py-5">
       {/* header */}
       <header className="mb-5 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
@@ -1630,12 +1630,12 @@ export default function App() {
 
           <div className="card flex max-h-[70vh] flex-col p-4">
             <div className="mb-3 text-[11px] font-mono uppercase tracking-widest text-slate-500">live activity</div>
-            <div className="flex-1 space-y-1.5 overflow-y-auto pr-1 font-mono text-[11px]">
+            <div className="flex-1 space-y-1.5 overflow-y-auto overflow-x-hidden pr-1 font-mono text-[11px]">
               {activity.slice(0, 120).map((e, i) => (
                 <div key={i} className="flex gap-2 border-b border-edge/40 pb-1">
                   <span className="shrink-0 text-slate-600">{(e.createdAt || e.at || '').slice(11, 19)}</span>
                   <span className="shrink-0 text-cyan-400/80">{e.type}</span>
-                  <span className="min-w-0 flex-1 truncate text-slate-400">{e.message}</span>
+                  <span className="min-w-0 flex-1 break-words text-slate-400">{e.message}</span>
                 </div>
               ))}
             </div>
@@ -1906,7 +1906,7 @@ export default function App() {
               <div key={i} className="flex gap-3 border-b border-edge/40 pb-1">
                 <span className="shrink-0 text-slate-600">{(e.createdAt || e.at || '').replace('T', ' ').slice(0, 19)}</span>
                 <span className="shrink-0 text-violet-300/80">{e.type}</span>
-                <span className="text-slate-400">{e.message}</span>
+                <span className="min-w-0 flex-1 break-words text-slate-400">{e.message}</span>
               </div>
             ))}
           </div>
