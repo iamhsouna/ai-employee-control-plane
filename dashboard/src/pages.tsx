@@ -993,8 +993,8 @@ export function NodesPage() {
         <div className="grid gap-3 sm:grid-cols-2">
           {(
             [
-              ['name', 'Registry name', 'macmini-b'],
-              ['pveNode', 'PVE node name', 'macmini'],
+              ['name', 'Registry name', 'pve-node-2'],
+              ['pveNode', 'PVE node name', 'pve-node'],
               ['pveHost', 'API URL', 'https://host:8006'],
               ['ipPrefix', 'Worker IP prefix', '10.10.0'],
               ['ctidBase', 'CTID base', '320'],

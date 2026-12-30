@@ -9,11 +9,13 @@ source "${INFRA_DIR}/pve.conf"
 SSH_OPTS=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=15)
 
 pve() {
+  : "${PVE_PASS:?Set PVE_PASS in the environment before running this script}"
   sshpass -p "${PVE_PASS}" ssh "${SSH_OPTS[@]}" "${PVE_USER}@${PVE_HOST}" "$@"
 }
 
 pve_script() {
   # Pipe a local script to the host and run it with bash -s
+  : "${PVE_PASS:?Set PVE_PASS in the environment before running this script}"
   sshpass -p "${PVE_PASS}" ssh "${SSH_OPTS[@]}" "${PVE_USER}@${PVE_HOST}" 'bash -s'
 }
 

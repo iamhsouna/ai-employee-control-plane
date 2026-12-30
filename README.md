@@ -43,11 +43,13 @@ retries failures, and writes a final report.
 
 ## Access
 
-| What | URL |
+Default example LAN endpoints (the installer prints the actual URLs for your subnet / `CP_LAN_IP`):
+
+| What | Example URL |
 |---|---|
-| **Dashboard** | http://192.168.0.60:8080 |
-| REST API | http://192.168.0.60:4000 |
-| Proxmox UI | https://192.168.0.50:8006 |
+| **Dashboard** | `http://<control-plane-ip>:8080` (default `http://192.168.0.60:8080`) |
+| REST API | `http://<control-plane-ip>:4000` (default `http://192.168.0.60:4000`) |
+| Proxmox UI | `https://<proxmox-host-ip>:8006` (default `https://192.168.0.50:8006`) |
 
 Admin password lives in `control/.env` (`ADMIN_PASSWORD`). Change it there and redeploy.
 
@@ -57,10 +59,10 @@ Admin password lives in `control/.env` (`ADMIN_PASSWORD`). Change it there and r
 
 On a bare Proxmox VE host (as root), one line — clones the repo and runs the installer, which
 creates `vmbr1`+NAT, the control-plane LXC (Docker + Postgres + Redis + API + dashboard), the
-golden worker image, and starts the stack:
+golden worker image, the isolated sandbox LXC, and starts the stack:
 
 ```bash
-GITHUB_TOKEN=<your-PAT> bash -c 'git clone -q https://x-access-token:$GITHUB_TOKEN@github.com/iamhsouna/ai-employee-control-plane.git /root/aie && bash /root/aie/infra/install.sh'
+git clone https://github.com/iamhsouna/ai-employee-control-plane.git /root/aie && bash /root/aie/infra/install.sh
 ```
 
 From an existing clone instead:
@@ -258,12 +260,12 @@ stays bounded.
 ## Repository layout
 
 ```
-infra/     host-networking.sh (vmbr1+NAT), create-controlplane.sh, create-worker-template.sh,
-           install.sh (fresh-host installer), pve.conf, lib.sh, keys/
-control/   docker-compose.yml, .env, dex/ (test OIDC provider), api/ (Fastify + Prisma + orchestrator)
+infra/     install.sh (fresh-host installer), host-networking.sh (vmbr1+NAT),
+           create-controlplane.sh, create-worker-template.sh, pve.conf, lib.sh
+control/   docker-compose.yml, .env.example, dex/ (test OIDC provider),
+           api/ (Fastify + Prisma + orchestrator)
 worker/    runtime.mjs, ai-employee.service, sandbox.mjs, aie-sandbox.service
 dashboard/ Vite + React + Tailwind SPA (nginx)
-docs/      (this file lives at repo root)
 ```
 
 ## Operations
@@ -298,14 +300,17 @@ Avoid `opencode/mimo-*` models — they return server errors.
 
 ## Security notes
 
-- **Rotate the Proxmox root password** — it was shared in plaintext during setup.
+- Keep `control/.env`, SSH keys (`infra/keys/`), and `PVE_PASS` out of version control; pass `PVE_PASS` via environment variables only when invoking the standalone `infra/` helper scripts, or prefer running `infra/install.sh` directly on the Proxmox host.
 - Workers are isolated on `vmbr1` with outbound NAT only (no inbound LAN exposure).
-- The Proxmox API token `opencode@pve!provisioning` (role PVEAdmin) is used by the control
-  plane; tighten its role for production and rotate it if leaked.
-- The dashboard uses a single admin password + JWT. Add OIDC/RBAC for real use.
+- The Proxmox API token `opencode@pve!provisioning` (role `PVEAdmin`) is used by the control plane; scope its privileges for production and rotate it if exposed.
+- Authentication supports bootstrap admin + JWT sessions, local RBAC (`admin` / `operator` / `viewer`), OIDC/SSO, and a full mutating-request audit log. Enable HTTPS (via reverse proxy) and OIDC/SSO before exposing the dashboard beyond a trusted LAN.
 
 ## Roadmap
 
 - Per-task approval gates and per-role model/tool policies
 - Point backups at a Proxmox Backup Server (PBS) datastore
 - Template gallery + scheduled project snapshots
+
+## License
+
+Released under the [MIT License](LICENSE).

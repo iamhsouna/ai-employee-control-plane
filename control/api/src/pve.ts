@@ -4,7 +4,7 @@ export interface PveConfig {
   host: string // e.g. https://192.168.0.50:8006
   tokenId: string // e.g. opencode@pve!provisioning
   tokenSecret: string
-  pveNode: string // Proxmox node name, e.g. macmini
+  pveNode: string // Proxmox node name, e.g. pve-node
   storage: string // e.g. local-lvm
 }
 

@@ -59,7 +59,7 @@ export const config = {
     url: process.env.PVE_API_URL ?? 'https://192.168.0.50:8006',
     tokenId: process.env.PVE_TOKEN_ID ?? 'opencode@pve!provisioning',
     tokenSecret: process.env.PVE_TOKEN_SECRET ?? '',
-    node: process.env.PVE_NODE ?? 'macmini',
+    node: process.env.PVE_NODE ?? 'pve-node',
     storage: process.env.PVE_STORAGE ?? 'local-lvm',
     goldenCtid: Number(process.env.GOLDEN_CTID ?? 210),
     bridge: process.env.WORKER_BRIDGE ?? 'vmbr1',

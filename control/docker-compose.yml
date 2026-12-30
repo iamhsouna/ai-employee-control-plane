@@ -34,7 +34,7 @@ services:
       PVE_API_URL: https://192.168.0.50:8006
       PVE_TOKEN_ID: ${PVE_TOKEN_ID:-opencode@pve!provisioning}
       PVE_TOKEN_SECRET: ${PVE_TOKEN_SECRET}
-      PVE_NODE: ${PVE_NODE:-macmini}
+      PVE_NODE: ${PVE_NODE:-pve-node}
       PVE_STORAGE: ${PVE_STORAGE:-local-lvm}
       GOLDEN_CTID: ${GOLDEN_CTID:-210}
       WORKER_BRIDGE: ${WORKER_BRIDGE:-vmbr1}
